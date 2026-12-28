@@ -1134,6 +1134,8 @@ export default {
         add: '添加模型价格'
       },
       voicePricing: {
+        speechTitle: 'OpenAI 语音合成计费',
+        speechHint: '按输入字符数计费。留空默认每百万字符 15 美元，0 表示免费。',
         title: 'Grok Voice 定价',
         description: '分组级 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
         audioRealtimePerMin: 'Realtime 每分钟价格（USD）',

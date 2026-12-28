@@ -115,6 +115,7 @@ func TestGatewayHandlersRejectDuplicateModelBeforeDispatch(t *testing.T) {
 			h.Messages(c)
 		}},
 		{"embeddings", "/v1/embeddings", (*OpenAIGatewayHandler).Embeddings},
+		{"speech", "/v1/audio/speech", (*OpenAIGatewayHandler).Speech},
 		{"search", "/alpha/search", (*OpenAIGatewayHandler).AlphaSearch},
 		{"images", "/v1/images/generations", (*OpenAIGatewayHandler).Images},
 		{"anthropic messages", "/v1/messages", func(_ *OpenAIGatewayHandler, c *gin.Context) { (&GatewayHandler{}).Messages(c) }},

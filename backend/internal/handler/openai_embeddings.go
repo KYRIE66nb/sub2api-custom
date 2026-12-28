@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -22,6 +23,18 @@ import (
 // Embeddings handles the OpenAI-compatible Embeddings API.
 // POST /v1/embeddings
 func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
+	h.handleOpenAISync(c, service.OpenAIEndpointCapabilityEmbeddings)
+}
+
+// Speech serves POST /v1/audio/speech and its unversioned alias.
+func (h *OpenAIGatewayHandler) Speech(c *gin.Context) {
+	h.handleOpenAISync(c, service.OpenAIEndpointCapabilitySpeech)
+}
+
+func (h *OpenAIGatewayHandler) handleOpenAISync(c *gin.Context, capability service.OpenAIEndpointCapability) {
+	isSpeech := capability == service.OpenAIEndpointCapabilitySpeech
+	component := "handler.openai_gateway." + string(capability)
+	event := "openai_" + string(capability)
 	streamStarted := false
 	requestStart := time.Now()
 
@@ -38,7 +51,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 	}
 	reqLog := requestLogger(
 		c,
-		"handler.openai_gateway.embeddings",
+		component,
 		zap.Int64("user_id", subject.UserID),
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
@@ -86,7 +99,26 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 	reqLog = reqLog.With(zap.String("model", reqModel))
 	setOpsRequestContext(c, reqModel, false)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeSync))
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, "openai_embeddings", reqModel, body); decision != nil && !decision.AllowNextStage {
+	auditProtocol, auditBody := "openai_embeddings", body
+	estimate := service.InflightEstimateRequest{Model: reqModel, BodyBytes: len(body), MaxTokens: 1, Kind: service.InflightEstimateToken}
+	var payloadHash string
+	if isSpeech {
+		audio, err := service.OpenAISpeechUsage(body)
+		if err != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
+		estimate = service.InflightEstimateRequest{Model: reqModel, Kind: service.InflightEstimateAudio, AudioMode: audio.Mode, AudioUnits: audio.DurationOrUnits}
+		payloadHash = service.HashUsageRequestPayload(body)
+		// Audit both the spoken text and any voice directions as a single user input.
+		auditProtocol = service.ContentModerationProtocolOpenAIResponses
+		input := gjson.GetBytes(body, "input").String()
+		if instructions := gjson.GetBytes(body, "instructions").String(); instructions != "" {
+			input += "\n" + instructions
+		}
+		auditBody, _ = json.Marshal(map[string]string{"model": reqModel, "input": input})
+	}
+	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, auditProtocol, reqModel, auditBody); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
 	}
@@ -106,7 +138,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 	}
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
-		reqLog.Info("openai_embeddings.billing_check_failed", zap.Error(err))
+		reqLog.Info(event+".billing_check_failed", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -116,7 +148,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: reqModel, BodyBytes: len(body), MaxTokens: 1, Kind: service.InflightEstimateToken})
+	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimate)
 	if inflightErr != nil {
 		status, code, message, retryAfter := billingErrorDetails(inflightErr)
 		if retryAfter > 0 {
@@ -137,9 +169,8 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 	}
 	routingStart := time.Now()
 
-	// 分组利润控制：embeddings 文本入口请求级装门并固定 pricingAt。
-	embPricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
-	c.Request = c.Request.WithContext(embPricingCtx)
+	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
+	c.Request = c.Request.WithContext(pricingCtx)
 
 	for {
 		selection, _, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
@@ -150,17 +181,17 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			forwardModel,
 			failedAccountIDs,
 			service.OpenAIUpstreamTransportHTTPSSE,
-			service.OpenAIEndpointCapabilityEmbeddings,
+			capability,
 			false,
 			false,
-			true,
+			!isSpeech,
 		)
 		if err != nil {
 			if failoverClientGone(c) {
-				reqLog.Info("openai_embeddings.account_select_aborted_client_disconnected", zap.Error(err))
+				reqLog.Info(event+".account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
-			reqLog.Warn("openai_embeddings.account_select_failed",
+			reqLog.Warn(event+".account_select_failed",
 				zap.Error(err),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
@@ -220,6 +251,9 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
+			if isSpeech {
+				return h.gatewayService.ForwardSpeech(c.Request.Context(), c, account, forwardBody)
+			}
 			return h.gatewayService.ForwardEmbeddings(c.Request.Context(), c, account, forwardBody, "")
 		}()
 
@@ -240,7 +274,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), false, nil, err)
 				if failoverClientGone(c) {
-					reqLog.Info("openai_embeddings.failover_aborted_client_disconnected",
+					reqLog.Info(event+".failover_aborted_client_disconnected",
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
 					)
@@ -260,7 +294,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 					zap.Int("switch_count", switchCount),
 					zap.Int("max_switches", maxAccountSwitches),
 				}, failoverErr)
-				reqLog.Warn("openai_embeddings.upstream_failover_switching", switchFields...)
+				reqLog.Warn(event+".upstream_failover_switching", switchFields...)
 				continue
 			}
 			if shouldReportOpenAIHTTPAccountFailure(c, err) {
@@ -269,7 +303,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			if c.Writer.Size() == writerSizeBeforeForward {
 				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
 			}
-			reqLog.Warn("openai_embeddings.forward_failed",
+			reqLog.Warn(event+".forward_failed",
 				zap.Int64("account_id", account.ID),
 				zap.Error(err),
 			)
@@ -299,20 +333,21 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				APIKeyService:      h.apiKeyService,
 				QuotaPlatform:      quotaPlatform,
 				SessionID:          sessionID,
+				RequestPayloadHash: payloadHash,
 				ChannelUsageFields: channelUsageFields,
 				PricingAt:          pricingAt,
 			}); err != nil {
 				logger.L().With(
-					zap.String("component", "handler.openai_gateway.embeddings"),
+					zap.String("component", component),
 					zap.Int64("user_id", subject.UserID),
 					zap.Int64("api_key_id", apiKey.ID),
 					zap.Any("group_id", apiKey.GroupID),
 					zap.String("model", reqModel),
 					zap.Int64("account_id", account.ID),
-				).Error("openai_embeddings.record_usage_failed", zap.Error(err))
+				).Error(event+".record_usage_failed", zap.Error(err))
 			}
 		})
-		reqLog.Debug("openai_embeddings.request_completed",
+		reqLog.Debug(event+".request_completed",
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", switchCount),
 		)

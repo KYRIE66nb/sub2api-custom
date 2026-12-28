@@ -267,6 +267,14 @@ describe("GroupsView OpenAI forced service tier", () => {
     updateGroup.mockResolvedValue({});
   });
 
+  it("saves the OpenAI speech price separately from search and realtime audio", async () => {
+    const wrapper = await openEditDialog(sourceGroup);
+    expect(wrapper.find('[data-testid="edit-audio-realtime-price"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="edit-audio-tts-price"]').setValue("21.5");
+    expect(await submit(wrapper)).toMatchObject({ audio_tts_price_per_million_chars: 21.5 });
+    wrapper.unmount();
+  });
+
   it("selects follow request for a group that follows the client", async () => {
     const wrapper = await openEditDialog(sourceGroup);
 

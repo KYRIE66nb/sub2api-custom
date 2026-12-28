@@ -24,11 +24,16 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	body []byte,
 	defaultMappedModel string,
 ) (*OpenAIForwardResult, error) {
+	return s.forwardOpenAISync(ctx, c, account, body, defaultMappedModel, nil)
+}
+
+// Embeddings and speech share account auth, proxy, failover and response limits.
+func (s *OpenAIGatewayService) forwardOpenAISync(ctx context.Context, c *gin.Context, account *Account, body []byte, defaultMappedModel string, speech *AudioUsage) (*OpenAIForwardResult, error) {
 	startTime := time.Now()
 
 	originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	if originalModel == "" {
-		writeOpenAIEmbeddingsError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
+		writeOpenAISyncError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return nil, fmt.Errorf("missing model in request")
 	}
 
@@ -40,7 +45,8 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 		upstreamBody = ReplaceModelInBody(body, upstreamModel)
 	}
 
-	logger.L().Debug("openai embeddings: forwarding",
+	logger.L().Debug("openai sync: forwarding",
+		zap.Bool("speech", speech != nil),
 		zap.Int64("account_id", account.ID),
 		zap.String("original_model", originalModel),
 		zap.String("billing_model", billingModel),
@@ -56,7 +62,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	baseURL := account.GetOpenAIFormatBaseURL()
 	if baseURL == "" {
 		if account.IsMultiProtocolAPIKey() {
-			return nil, fmt.Errorf("account %d has no openai embeddings base url", account.ID)
+			return nil, fmt.Errorf("account %d has no openai base url", account.ID)
 		}
 		baseURL = "https://api.openai.com"
 	}
@@ -65,6 +71,16 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 		return nil, fmt.Errorf("invalid base_url: %w", err)
 	}
 	targetURL := buildOpenAIEmbeddingsURL(validatedURL)
+	accept := "application/json"
+	format := ""
+	if speech != nil {
+		targetURL = buildOpenAIEndpointURL(validatedURL, "/v1/audio/speech")
+		format = gjson.GetBytes(body, "response_format").String()
+		if format == "" {
+			format = "mp3"
+		}
+		accept = "audio/*, application/octet-stream, application/json"
+	}
 
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(upstreamBody))
@@ -75,7 +91,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamProfile(upstreamReq.Context(), HTTPUpstreamProfileOpenAI))
 	upstreamReq.Header.Set("Content-Type", "application/json")
 	upstreamReq.Header.Set("Authorization", "Bearer "+apiKey)
-	upstreamReq.Header.Set("Accept", "application/json")
+	upstreamReq.Header.Set("Accept", accept)
 	for key, values := range c.Request.Header {
 		lowerKey := strings.ToLower(key)
 		if openaiCCRawAllowedHeaders[lowerKey] {
@@ -109,7 +125,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
-		writeOpenAIEmbeddingsError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
+		writeOpenAISyncError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -155,24 +171,37 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 		if isOpenAIDeterministicClientError(resp.StatusCode) {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
-		writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter)
+		writeOpenAISyncResponse(c, resp, respBody, s.responseHeaderFilter)
 		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}
 
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
-			writeOpenAIEmbeddingsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
+			writeOpenAISyncError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)
 	}
 
-	writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter)
+	var usage OpenAIUsage
+	if speech != nil {
+		if resp.StatusCode != http.StatusOK || !validSpeechAudio(format, resp.Header.Get("Content-Type"), respBody) {
+			setOpsUpstreamError(c, resp.StatusCode, "Invalid upstream speech response", "")
+			writeOpenAISyncError(c, http.StatusBadGateway, "upstream_error", "Upstream did not return the requested audio format")
+			return nil, errors.New("invalid upstream speech response")
+		}
+		resp.Header.Set("Content-Type", speechMediaTypes[format])
+		c.Header("Cache-Control", "no-store")
+	} else {
+		usage = extractOpenAIEmbeddingsUsage(respBody)
+	}
+	writeOpenAISyncResponse(c, resp, respBody, s.responseHeaderFilter)
 
 	return &OpenAIForwardResult{
 		RequestID:       firstNonEmptyString(resp.Header.Get("x-request-id"), resp.Header.Get("request-id")),
 		UpstreamHeaders: resp.Header,
-		Usage:           extractOpenAIEmbeddingsUsage(respBody),
+		Usage:           usage,
+		AudioUsage:      speech,
 		Model:           originalModel,
 		BillingModel:    billingModel,
 		UpstreamModel:   upstreamModel,
@@ -181,7 +210,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	}, nil
 }
 
-func writeOpenAIEmbeddingsUpstreamResponse(c *gin.Context, resp *http.Response, body []byte, filter *responseheaders.CompiledHeaderFilter) {
+func writeOpenAISyncResponse(c *gin.Context, resp *http.Response, body []byte, filter *responseheaders.CompiledHeaderFilter) {
 	if c == nil || resp == nil {
 		return
 	}
@@ -200,7 +229,7 @@ func writeOpenAIEmbeddingsUpstreamResponse(c *gin.Context, resp *http.Response, 
 	_, _ = c.Writer.Write(body)
 }
 
-func writeOpenAIEmbeddingsError(c *gin.Context, statusCode int, errType, message string) {
+func writeOpenAISyncError(c *gin.Context, statusCode int, errType, message string) {
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,

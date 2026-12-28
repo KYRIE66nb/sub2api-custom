@@ -41,6 +41,7 @@ func RegisterGatewayRoutes(
 		"/v1/systemone":                   true,
 		"/v1/alpha/search":                true,
 		"/v1/embeddings":                  true,
+		"/v1/audio/speech":                true,
 		"/backend-api/codex/alpha/search": true,
 	}
 	groupBodyLimit := func(c *gin.Context) {
@@ -103,6 +104,16 @@ func RegisterGatewayRoutes(
 	}
 	isOpenAIOnlyEndpointGatewayPlatform := func(c *gin.Context) bool {
 		return getGroupPlatform(c) == service.PlatformOpenAI
+	}
+	speechHandler := func(c *gin.Context) {
+		if !isOpenAIOnlyEndpointGatewayPlatform(c) {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{
+				"type": "not_found_error", "message": "Speech API is not supported for this platform",
+			}})
+			return
+		}
+		h.OpenAIGateway.Speech(c)
 	}
 	imagesHandler := func(c *gin.Context) {
 		switch getGroupPlatform(c) {
@@ -268,6 +279,7 @@ func RegisterGatewayRoutes(
 		gateway.POST("/chat/completions", func(c *gin.Context) {
 			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
 		})
+		gateway.POST("/audio/speech", speechHandler)
 		gateway.POST("/embeddings", func(c *gin.Context) {
 			if !isOpenAIOnlyEndpointGatewayPlatform(c) {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
@@ -434,6 +446,7 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/chat/completions", bodyLimit, func(c *gin.Context) {
 		dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
 	})
+	rootRoute(http.MethodPost, "/audio/speech", textBodyLimit, speechHandler)
 	rootRoute(http.MethodPost, "/embeddings", textBodyLimit, func(c *gin.Context) {
 		if !isOpenAIOnlyEndpointGatewayPlatform(c) {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)

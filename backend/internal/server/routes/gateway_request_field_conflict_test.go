@@ -58,6 +58,7 @@ func TestGatewayRoutesRejectConflictingFieldsCoversGatewayRoutes(t *testing.T) {
 		{"/responses/compact", `{` + duplicate + `}`},
 		{"/chat/completions", `{` + duplicate + `}`},
 		{"/embeddings", `{` + duplicate + `}`},
+		{"/audio/speech", `{` + duplicate + `}`},
 		{"/images/generations", `{` + duplicate + `}`},
 		{"/videos/generations", `{` + duplicate + `}`},
 		{"/messages/count_tokens", `{` + duplicate + `}`},
@@ -68,6 +69,7 @@ func TestGatewayRoutesRejectConflictingFieldsCoversGatewayRoutes(t *testing.T) {
 		{"/v1/messages/count_tokens", `{` + duplicate + `}`},
 		{"/v1/chat/completions", `{` + duplicate + `}`},
 		{"/v1/embeddings", `{` + duplicate + `}`},
+		{"/v1/audio/speech", `{` + duplicate + `}`},
 		{"/v1/images/generations", `{` + duplicate + `}`},
 		{"/v1/videos/generations", `{` + duplicate + `}`},
 		{"/v1/systemone", `{` + duplicate + `}`},
@@ -179,7 +181,7 @@ func TestGatewayRoutesTextBodyLimitAppliesBeforeGroupMiddleware(t *testing.T) {
 		&config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1 << 20, TextMaxBodySize: 256}},
 	)
 	body := `{"model":"a","input":"` + strings.Repeat("x", 1024) + `","model":"b"}`
-	for _, path := range []string{"/v1/embeddings", "/v1/alpha/search", "/v1/systemone", "/backend-api/codex/alpha/search", "/embeddings", "/alpha/search"} {
+	for _, path := range []string{"/v1/embeddings", "/v1/audio/speech", "/v1/alpha/search", "/v1/systemone", "/backend-api/codex/alpha/search", "/embeddings", "/audio/speech", "/alpha/search"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

@@ -90,6 +90,7 @@ const OpenAIIgnoreDefaultServiceTierDowngradeExtraKey = "openai_ignore_default_s
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
 	OpenAIEndpointCapabilityEmbeddings      OpenAIEndpointCapability = "embeddings"
+	OpenAIEndpointCapabilitySpeech          OpenAIEndpointCapability = "speech"
 	OpenAIEndpointCapabilityAlphaSearch     OpenAIEndpointCapability = "alpha_search"
 	OpenAIEndpointCapabilityLive            OpenAIEndpointCapability = "live"
 	// OpenAIEndpointCapabilityGrokMediaGeneration keeps image/video generation
@@ -2097,6 +2098,11 @@ func (a *Account) GetOpenAISessionID() string {
 func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapability) bool {
 	if a == nil {
 		return false
+	}
+	// Speech is opt-in: legacy unrestricted accounts may be text-only relays.
+	if capability == OpenAIEndpointCapabilitySpeech {
+		configured, _ := a.openAIEndpointCapabilitySet()
+		return a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey && configured[string(capability)]
 	}
 	if capability == OpenAIEndpointCapabilitySeedance {
 		configured, _ := a.openAIEndpointCapabilitySet()

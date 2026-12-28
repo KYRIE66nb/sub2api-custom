@@ -81,6 +81,19 @@ func TestAPIKeyGroupProbeHonorsEndpointCapabilityWithoutAcquiringSlot(t *testing
 	available, err = svc.ProbeAPIKeyGroup(context.Background(), key, APIKeyGroupRequest{Model: "gpt-5.1", Platform: PlatformOpenAI, Path: "/v1/chat/completions"})
 	require.NoError(t, err)
 	require.True(t, available)
+	for _, path := range []string{"/v1/audio/speech", "/audio/speech"} {
+		req := APIKeyGroupRequest{Model: "tts-1", Platform: PlatformOpenAI, Path: path}
+		available, err = svc.ProbeAPIKeyGroup(t.Context(), key, req)
+		require.NoError(t, err)
+		require.False(t, available)
+		enabled := account
+		enabled.Credentials = map[string]any{"openai_capabilities": []string{"speech"}}
+		svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{enabled}}
+		available, err = svc.ProbeAPIKeyGroup(t.Context(), key, req)
+		require.NoError(t, err)
+		require.True(t, available)
+		svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{account}}
+	}
 	require.Empty(t, acquired)
 }
 

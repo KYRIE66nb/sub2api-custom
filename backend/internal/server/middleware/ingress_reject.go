@@ -163,6 +163,8 @@ func ingressRejectRoute(path string) (string, string) {
 		return "videos", "openai"
 	case strings.Contains(path, "/embeddings"):
 		return "embeddings", "openai"
+	case strings.HasSuffix(path, "/audio/speech"):
+		return "audio_speech", "openai"
 	case strings.Contains(path, "/models"):
 		return "models", "openai"
 	default:

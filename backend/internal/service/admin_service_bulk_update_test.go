@@ -368,6 +368,21 @@ func TestAdminServiceBulkUpdateAccounts_AcceptsLongContextAccountTypes(t *testin
 	}
 }
 
+func TestAdminBulkPreservesSpeechWithTextAndOtherCapabilities(t *testing.T) {
+	for _, capabilities := range [][]string{{"chat_completions", "speech"}, {"embeddings", "speech"}, {"speech", "seedance"}} {
+		repo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{
+			{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		}}
+		svc := &adminServiceImpl{accountRepo: repo}
+		_, err := svc.BulkUpdateAccounts(t.Context(), &BulkUpdateAccountsInput{
+			AccountIDs:  []int64{1},
+			Credentials: map[string]any{openAIEndpointCapabilitiesCredentialKey: capabilities},
+		})
+		require.NoError(t, err)
+		require.Equal(t, capabilities, repo.lastBulkUpdate.Credentials[openAIEndpointCapabilitiesCredentialKey])
+	}
+}
+
 func TestAdminServiceBulkUpdateAccounts_EmbeddingsOnlyResetsResponsesMode(t *testing.T) {
 	repo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{
 		{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},

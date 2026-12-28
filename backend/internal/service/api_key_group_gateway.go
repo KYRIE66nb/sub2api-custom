@@ -151,6 +151,8 @@ func (s *OpenAIGatewayService) ProbeAPIKeyGroup(ctx context.Context, key *APIKey
 		schedule.RequiredCapability = OpenAIEndpointCapabilityChatCompletions
 	case strings.Contains(req.Path, "/embeddings"):
 		schedule.RequiredCapability = OpenAIEndpointCapabilityEmbeddings
+	case strings.HasSuffix(req.Path, "/audio/speech"):
+		schedule.RequiredCapability = OpenAIEndpointCapabilitySpeech
 	case strings.Contains(req.Path, "/alpha/search"):
 		schedule.RequiredCapability = OpenAIEndpointCapabilityAlphaSearch
 	case strings.Contains(req.Path, "/live"), strings.Contains(req.Path, "/realtime/calls"):

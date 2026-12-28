@@ -694,7 +694,7 @@ func apiKeyGroupSupportsPath(platform, path, method string) bool {
 		return platform == service.PlatformGemini || platform == service.PlatformAntigravity
 	}
 	switch {
-	case strings.Contains(path, "/contents/generations/tasks"), strings.Contains(path, "/live"), strings.Contains(path, "/realtime/calls"), strings.Contains(path, "/alpha/search"), strings.Contains(path, "/embeddings"):
+	case strings.Contains(path, "/contents/generations/tasks"), strings.Contains(path, "/live"), strings.Contains(path, "/realtime/calls"), strings.Contains(path, "/alpha/search"), strings.Contains(path, "/embeddings"), strings.HasSuffix(path, "/audio/speech"):
 		return platform == service.PlatformOpenAI
 	case strings.Contains(path, "/videos"), strings.HasSuffix(path, "/realtime"), strings.Contains(path, "/custom-voices"), strings.HasSuffix(path, "/tts"), strings.HasSuffix(path, "/stt"), strings.HasSuffix(path, "/web_search"), strings.HasSuffix(path, "/x_search"):
 		return platform == service.PlatformGrok

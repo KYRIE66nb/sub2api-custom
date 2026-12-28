@@ -1137,6 +1137,8 @@ export default {
         add: 'Add model price'
       },
       voicePricing: {
+        speechTitle: 'OpenAI speech pricing',
+        speechHint: 'Priced by input characters. Defaults to USD 15 per million characters. Set to 0 for free speech.',
         title: 'Grok Voice Pricing',
         description: 'Optional per-group prices for Voice realtime / TTS / STT (USD). Leave empty to leave unpriced.',
         audioRealtimePerMin: 'Realtime price per minute (USD)',

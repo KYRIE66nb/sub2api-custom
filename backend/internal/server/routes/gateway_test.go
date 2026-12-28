@@ -375,6 +375,24 @@ func TestGatewayRoutesCompositeVideoGenerationAllowed(t *testing.T) {
 	require.NotContains(t, w.Body.String(), "not supported")
 }
 
+func TestGatewaySpeechRoutesRequireOpenAI(t *testing.T) {
+	for _, platform := range []string{service.PlatformOpenAI, service.PlatformGrok, service.PlatformGemini, service.PlatformComposite} {
+		router := newGatewayRoutesTestRouter(platform)
+		for _, path := range []string{"/v1/audio/speech", "/audio/speech"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"tts-1","input":"hello","voice":"marin"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if platform == service.PlatformOpenAI || platform == service.PlatformComposite {
+				require.Contains(t, w.Body.String(), "User context not found", platform+" "+path)
+			} else {
+				require.Equal(t, http.StatusNotFound, w.Code)
+				require.Contains(t, w.Body.String(), "not supported")
+			}
+		}
+	}
+}
+
 func TestGatewayRoutesCompositeOpenAIOnlyEndpointsRequireOpenAITarget(t *testing.T) {
 	router := newGatewayRoutesTestRouter(service.PlatformComposite)
 

@@ -11,14 +11,14 @@ import (
 
 func TestOpenAIAccountFallbackPublicEntrypoints(t *testing.T) {
 	for _, advanced := range []bool{false, true} {
-		for _, entry := range []string{"direct", "tokens", "load", "images", "seedance"} {
+		for _, entry := range []string{"direct", "tokens", "load", "images", "seedance", "speech"} {
 			t.Run(fmt.Sprintf("advanced_%t/%s", advanced, entry), func(t *testing.T) {
 				resetOpenAIAdvancedSchedulerSettingCacheForTest()
 				t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
 				groupID := int64(37)
 				primary := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
 					Schedulable: true, Concurrency: 1, Priority: 100, GroupIDs: []int64{groupID},
-					Credentials: map[string]any{"base_url": "https://example.com", "openai_capabilities": []string{"chat_completions", "seedance"}}}
+					Credentials: map[string]any{"base_url": "https://example.com", "openai_capabilities": []string{"chat_completions", "seedance", "speech"}}}
 				fallback := primary
 				fallback.ID, fallback.Priority = 2, 0
 				fallback.Extra = map[string]any{AccountFallbackGroupIDsExtraKey: []int64{groupID}}
@@ -47,6 +47,9 @@ func TestOpenAIAccountFallbackPublicEntrypoints(t *testing.T) {
 						result, err = svc.SelectAccountWithLoadAwareness(ctx, &groupID, "", "gpt-test", nil)
 					case "images":
 						result, _, err = svc.SelectAccountWithSchedulerForImages(ctx, &groupID, "", "gpt-image-2", nil, OpenAIImagesCapabilityNative)
+					case "speech":
+						result, _, err = svc.SelectAccountWithSchedulerForCapability(ctx, &groupID, "", "", "tts-1", nil,
+							OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilitySpeech, false, false, false)
 					case "seedance":
 						result, _, err = svc.SelectAccountWithSchedulerForCapability(ctx, &groupID, "", "", "seedance-2.0", nil,
 							OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilitySeedance, false, false, false)

@@ -1671,6 +1671,7 @@ import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import { isDefaultOpenAIEndpointSet, normalizeOpenAIEndpointCapabilities } from './openAIEndpointCapabilities'
 import type {
   Proxy as ProxyConfig,
   AdminGroup,
@@ -2041,6 +2042,7 @@ const openAIEndpointCapabilityOptions = computed<
 >(() => [
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
+  { value: 'speech', label: t('admin.accounts.openai.capabilitySpeech') },
   { value: 'seedance', label: 'Seedance' }
 ])
 const openAITextGenerationCapabilityEnabled = computed(() =>
@@ -2049,12 +2051,6 @@ const openAITextGenerationCapabilityEnabled = computed(() =>
 const openAIResponsesModeApplicable = computed(
   () => !enableOpenAIEndpointCapabilities.value || openAITextGenerationCapabilityEnabled.value
 )
-
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : ['chat_completions', 'embeddings'] as OpenAIEndpointCapability[]
-}
 
 const toggleOpenAIEndpointCapability = (
   capability: OpenAIEndpointCapability,
@@ -2283,7 +2279,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
       credentials.seedance_upstream_protocol = openAISeedanceProtocol.value
     }
     credentials.openai_capabilities =
-      openAIEndpointCapabilities.value.length === 2 && !openAIEndpointCapabilities.value.includes('seedance')
+      isDefaultOpenAIEndpointSet(openAIEndpointCapabilities.value)
         ? null
         : [...openAIEndpointCapabilities.value]
     credentialsChanged = true

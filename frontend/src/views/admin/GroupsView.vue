@@ -1435,6 +1435,27 @@
           </div>
         </div>
 
+        <div
+          v-if="createForm.platform === 'openai' || createForm.platform === 'composite'"
+          class="border-t border-gray-200 dark:border-dark-400 pt-4 mt-4"
+        >
+          <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
+            {{ t("admin.groups.voicePricing.speechTitle") }}
+          </h4>
+          <label class="input-label" for="create-speech-price">{{ t("admin.groups.voicePricing.audioTtsPerMillionChars") }}</label>
+          <input
+            id="create-speech-price"
+            v-model.number="createForm.audio_tts_price_per_million_chars"
+            type="number"
+            step="0.000001"
+            min="0"
+            placeholder="15"
+            class="input"
+            data-testid="create-audio-tts-price"
+          />
+          <p class="input-hint">{{ t("admin.groups.voicePricing.speechHint") }}</p>
+        </div>
+
         <!-- Codex 网页搜索按次计费（仅 openai 平台） -->
         <div
           v-if="createForm.platform === 'openai'"
@@ -3069,6 +3090,27 @@
               {{ t("admin.groups.claudeCode.fallbackHint") }}
             </p>
           </div>
+        </div>
+
+        <div
+          v-if="editForm.platform === 'openai' || editForm.platform === 'composite'"
+          class="border-t border-gray-200 dark:border-dark-400 pt-4 mt-4"
+        >
+          <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
+            {{ t("admin.groups.voicePricing.speechTitle") }}
+          </h4>
+          <label class="input-label" for="edit-speech-price">{{ t("admin.groups.voicePricing.audioTtsPerMillionChars") }}</label>
+          <input
+            id="edit-speech-price"
+            v-model.number="editForm.audio_tts_price_per_million_chars"
+            type="number"
+            step="0.000001"
+            min="0"
+            placeholder="15"
+            class="input"
+            data-testid="edit-audio-tts-price"
+          />
+          <p class="input-hint">{{ t("admin.groups.voicePricing.speechHint") }}</p>
         </div>
 
         <!-- Codex 网页搜索按次计费（仅 openai 平台） -->

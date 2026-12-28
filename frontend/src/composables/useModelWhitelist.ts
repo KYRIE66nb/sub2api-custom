@@ -20,6 +20,7 @@ const openaiModels = [
   // GPT-5.3 / Codex 系列
   'gpt-5.3-codex-spark', 'codex-auto-review',
   'gpt-4o-audio-preview', 'gpt-4o-realtime-preview',
+  'tts-1', 'tts-1-hd', 'gpt-4o-mini-tts',
   // GPT Image 系列
   'gpt-image-1', 'gpt-image-1.5', 'gpt-image-2', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst',
   'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'
