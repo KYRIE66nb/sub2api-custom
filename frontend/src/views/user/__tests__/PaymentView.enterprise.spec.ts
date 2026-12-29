@@ -248,6 +248,16 @@ describe('PaymentView enterprise account', () => {
     wrapper.unmount()
   })
 
+  it('shows available cash and unspent bonus separately from prior campaign earnings', async () => {
+    isEnterprise.mockReturnValue(true)
+    Object.assign(authIdentity.user, { balance: 120.5, bonus_balance: 20 })
+    const wrapper = await mountPaymentView()
+    expect(wrapper.text()).toContain('payment.currentBalance: $100.50')
+    expect(wrapper.text()).toContain('common.bonusBalance: $20.00')
+    expect(wrapper.text()).not.toContain('$120.50')
+    wrapper.unmount()
+  })
+
   it('pins the recharge tab and hides subscription/plan UI for enterprise users', async () => {
     isEnterprise.mockReturnValue(true)
     const wrapper = await mountPaymentView()

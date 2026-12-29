@@ -157,32 +157,43 @@
           >
             <button
               type="button"
-              class="flex min-w-0 items-center gap-1.5 rounded-xl px-2 py-1.5 text-gray-700 transition-colors dark:text-dark-300 sm:px-3"
+              class="flex min-w-0 items-center gap-1.5 rounded-xl px-2 py-1 text-gray-700 transition-colors dark:text-dark-300 sm:px-3"
               :class="paymentEnabled
                 ? 'hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-800 dark:hover:text-primary-400'
                 : 'cursor-default'"
               :aria-disabled="!paymentEnabled"
               :aria-label="balanceAriaLabel"
-              :title="balanceLoading ? undefined : balanceDisplay"
+              :title="balanceLoading ? undefined : balanceSummary"
               data-testid="header-balance"
               @click="openPurchase"
             >
               <Icon name="dollar" size="sm" class="header-balance-icon shrink-0" />
               <span
                 v-if="balanceLoading"
-                class="h-4 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-700"
+                class="h-8 w-16 animate-pulse rounded bg-gray-200 dark:bg-dark-700"
                 aria-hidden="true"
               ></span>
-              <span v-else class="header-balance-value max-w-28 truncate text-sm font-semibold tabular-nums">
-                {{ balanceDisplay }}
+              <span v-else class="flex min-w-0 flex-col items-end text-right tabular-nums">
+                <span class="header-balance-value text-sm font-semibold leading-[18px]">{{ cashBalanceDisplay }}</span>
+                <span class="header-bonus-value text-[11px] font-medium leading-[14px] text-emerald-700 dark:text-emerald-400">
+                  {{ t('common.bonusBalance') }}: {{ bonusBalanceDisplay }}
+                </span>
               </span>
             </button>
             <div
               v-if="!balanceLoading"
-              class="pointer-events-none absolute right-0 top-full z-50 mt-2 hidden w-56 rounded-lg border border-gray-200 bg-white p-3 text-xs text-gray-700 shadow-lg dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300 lg:group-hover:block lg:group-focus-within:block"
+              class="pointer-events-none absolute right-0 top-full z-50 mt-2 hidden w-64 rounded-lg border border-gray-200 bg-white p-3 text-xs text-gray-700 shadow-lg dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300 lg:group-hover:block lg:group-focus-within:block"
               data-testid="header-balance-details"
             >
               <div class="flex items-center justify-between">
+                <span class="text-gray-500 dark:text-dark-400">{{ t('common.balance') }}</span>
+                <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ cashBalanceDisplay }}</span>
+              </div>
+              <div class="mt-2 flex items-center justify-between">
+                <span class="text-gray-500 dark:text-dark-400">{{ t('common.bonusBalance') }}</span>
+                <span class="font-medium tabular-nums text-emerald-700 dark:text-emerald-400">{{ bonusBalanceDisplay }}</span>
+              </div>
+              <div class="mt-2 flex items-center justify-between border-t border-gray-100 pt-2 dark:border-dark-700">
                 <span class="text-gray-500 dark:text-dark-400">{{ balanceAvailableText }}</span>
                 <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ balanceDisplay }}</span>
               </div>
@@ -225,6 +236,7 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { walletAmounts } from '@/utils/walletBalance'
 import { TOP_QUICK_MENU_OPTIONS, normalizeTopQuickMenuItems } from '@/utils/topQuickMenu'
 
 const router = useRouter()
@@ -300,6 +312,7 @@ watch([pillWidth, itemsWidth, () => route.path], () => {
 }, { flush: 'post' })
 
 const availableBalance = computed(() => Number(user.value?.balance))
+const wallet = computed(() => walletAmounts(user.value))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance ?? 0))
 const totalBalance = computed(() => availableBalance.value + frozenBalance.value)
 const balanceLoading = computed(() => authStore.userRefreshStatus === 'loading')
@@ -310,11 +323,16 @@ const balanceAvailableText = computed(() => t('common.availableBalance') === 'co
 const balanceFrozenText = computed(() => t('common.frozenBalance') === 'common.frozenBalance' ? '冻结金额' : t('common.frozenBalance'))
 const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
 const balanceDisplay = computed(() => balanceFailed.value ? '$--' : formatHeaderMoney(availableBalance.value))
+const cashBalanceDisplay = computed(() => balanceFailed.value ? '$--' : formatHeaderMoney(wallet.value.cash))
+const bonusBalanceDisplay = computed(() => balanceFailed.value ? '$--' : formatHeaderMoney(wallet.value.bonus))
 const frozenBalanceDisplay = computed(() => balanceFailed.value ? '$--' : formatHeaderMoney(frozenBalance.value))
 const totalBalanceDisplay = computed(() => balanceFailed.value ? '$--' : formatHeaderMoney(totalBalance.value))
 const themeToggleLabel = computed(() => t(isDark.value ? 'nav.lightMode' : 'nav.darkMode'))
+const balanceSummary = computed(() =>
+  `${t('common.balance')}: ${cashBalanceDisplay.value}, ${t('common.bonusBalance')}: ${bonusBalanceDisplay.value}, ${balanceAvailableText.value}: ${balanceDisplay.value}`,
+)
 const balanceAriaLabel = computed(() => {
-  const label = `${balanceAvailableText.value}: ${balanceLoading.value ? t('common.loading') : balanceDisplay.value}`
+  const label = balanceLoading.value ? t('common.loading') : balanceSummary.value
   return paymentEnabled.value ? `${label}. ${t(isEnterprise.value ? 'enterpriseNav.recharge' : 'nav.buySubscription')}` : label
 })
 
@@ -476,12 +494,18 @@ function openPurchase() {
   .app-header :deep(.btn-icon) { width: 2rem; }
   .header-locale :deep(button > svg) { display: none; }
   .header-balance-icon { display: none; }
-  .header-balance-value { max-width: clamp(4rem, calc(100vw - 18rem), 7rem); }
 
   .header-utilities {
-    flex: 1 0 auto;
+    flex: 1 1 auto;
     justify-content: space-between;
+    flex-wrap: wrap;
   }
+}
+
+@media (max-width: 374px) {
+  .header-utilities { gap: 0; }
+  .header-balance { margin-inline-start: auto; }
+  .header-balance > button { padding-inline: 0.25rem; }
 }
 
 </style>

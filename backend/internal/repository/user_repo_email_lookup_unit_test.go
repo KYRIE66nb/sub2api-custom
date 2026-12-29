@@ -36,6 +36,30 @@ func newUserEntRepo(t *testing.T) (*userRepository, *dbent.Client) {
 	return newUserRepositoryWithSQL(client, db), client
 }
 
+func TestUserRepositoryReadsFreshWalletOnLoginAndProfile(t *testing.T) {
+	repo, client := newUserEntRepo(t)
+	ctx := t.Context()
+	row, err := client.User.Create().SetEmail("wallet@example.test").SetPasswordHash("test").
+		SetBalance(15.25).SetBonusBalance(5.25).Save(ctx)
+	require.NoError(t, err)
+
+	login, err := repo.GetByEmail(ctx, row.Email)
+	require.NoError(t, err)
+	require.Equal(t, 15.25, login.Balance)
+	require.Equal(t, 10.0, login.CashBalance())
+	require.Equal(t, 5.25, login.AvailableBonusBalance())
+
+	_, err = client.User.UpdateOneID(row.ID).SetBalance(1.25).SetFrozenBalance(2).SetBonusBalance(3.25).Save(ctx)
+	require.NoError(t, err)
+	profile, err := repo.GetByID(ctx, row.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1.25, profile.Balance)
+	require.Equal(t, 3.25, profile.BonusBalance)
+	require.Equal(t, 2.0, profile.FrozenBalance)
+	require.Zero(t, profile.CashBalance())
+	require.Equal(t, 1.25, profile.AvailableBonusBalance())
+}
+
 func TestUserRepositoryGetByEmailNormalizesLegacySpacingAndCase(t *testing.T) {
 	repo, _ := newUserEntRepo(t)
 	ctx := context.Background()

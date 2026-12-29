@@ -16,6 +16,15 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// Only new balance orders with an explicit gift snapshot accrue spend-last
+// funds. Legacy orders and discounts keep their previous wallet treatment.
+func paymentWalletBonus(order *dbent.PaymentOrder) float64 {
+	if order == nil || order.OrderType != payment.OrderTypeBalance || order.ProviderSnapshot["recharge_bonus_mode"] != RechargeBonusModeBonus {
+		return 0
+	}
+	return order.BonusAmount
+}
+
 // 充值优惠阶梯：余额充值订单按用户输入的支付金额命中阶梯（取不超过该金额的最大 MinAmount），
 // 整条阶梯只有一种模式（RECHARGE_BONUS_MODE）：
 //   - bonus（赠金）：实付不变，在到账基数（输入 × 充值倍率）之上额外赠送 BonusPercent% 的 USD 余额；

@@ -11,8 +11,8 @@
         </div>
         <div>
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.balance') }}</p>
-          <p class="text-xl font-semibold tracking-tight tabular-nums text-primary-600 dark:text-primary-400">${{ formatBalance(balance) }}</p>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.available') }}</p>
+          <p class="text-xl font-semibold tabular-nums text-primary-600 dark:text-primary-400">${{ formatBalance(wallet.cash) }}</p>
+          <p class="text-xs tabular-nums text-emerald-700 dark:text-emerald-400">{{ t('common.bonusBalance') }}: ${{ formatBalance(wallet.bonus) }}</p>
         </div>
       </div>
     </div>
@@ -230,6 +230,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import type { PlatformDashboardStats, UserDashboardStats as UserStatsType } from '@/api/usage'
 import type { PlatformQuotaItem } from '@/types'
+import { walletAmounts } from '@/utils/walletBalance'
 
 interface FusedPlatformCard {
   platform: string
@@ -244,10 +245,15 @@ interface FusedPlatformCard {
 const props = defineProps<{
   stats: UserStatsType
   balance: number
+  cashBalance?: number
+  bonusBalance?: number
   isSimple: boolean
   platformQuotas?: PlatformQuotaItem[] | null
 }>()
 const { t } = useI18n()
+const wallet = computed(() => walletAmounts({
+  balance: props.balance, cash_balance: props.cashBalance, bonus_balance: props.bonusBalance,
+}))
 
 const PLATFORM_LABELS: Record<string, string> = {
   anthropic: 'Claude',

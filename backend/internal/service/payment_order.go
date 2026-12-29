@@ -219,6 +219,12 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	}
 	providerSnapshot["account_type"] = user.EffectiveAccountType()
 	providerSnapshot["balance_recharge_multiplier"] = cfg.BalanceRechargeMultiplier
+	// A discount also has bonus_amount for rebate accounting, but is not a
+	// gift. Keep the checkout mode even if promotion settings change mid-pay.
+	if req.OrderType == payment.OrderTypeBalance && bonusAmount > 0 {
+		mode, _ := NormalizeRechargeBonusMode(cfg.RechargeBonusMode)
+		providerSnapshot["recharge_bonus_mode"] = mode
+	}
 	if req.monthCardPurchase != nil {
 		if providerSnapshot == nil {
 			providerSnapshot = make(map[string]any)

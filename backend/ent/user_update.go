@@ -167,6 +167,27 @@ func (_u *UserUpdate) AddFrozenBalance(v float64) *UserUpdate {
 	return _u
 }
 
+// SetBonusBalance sets the "bonus_balance" field.
+func (_u *UserUpdate) SetBonusBalance(v float64) *UserUpdate {
+	_u.mutation.ResetBonusBalance()
+	_u.mutation.SetBonusBalance(v)
+	return _u
+}
+
+// SetNillableBonusBalance sets the "bonus_balance" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableBonusBalance(v *float64) *UserUpdate {
+	if v != nil {
+		_u.SetBonusBalance(*v)
+	}
+	return _u
+}
+
+// AddBonusBalance adds value to the "bonus_balance" field.
+func (_u *UserUpdate) AddBonusBalance(v float64) *UserUpdate {
+	_u.mutation.AddBonusBalance(v)
+	return _u
+}
+
 // SetConcurrency sets the "concurrency" field.
 func (_u *UserUpdate) SetConcurrency(v int) *UserUpdate {
 	_u.mutation.ResetConcurrency()
@@ -1171,6 +1192,12 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AddedFrozenBalance(); ok {
 		_spec.AddField(user.FieldFrozenBalance, field.TypeFloat64, value)
 	}
+	if value, ok := _u.mutation.BonusBalance(); ok {
+		_spec.SetField(user.FieldBonusBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBonusBalance(); ok {
+		_spec.AddField(user.FieldBonusBalance, field.TypeFloat64, value)
+	}
 	if value, ok := _u.mutation.Concurrency(); ok {
 		_spec.SetField(user.FieldConcurrency, field.TypeInt, value)
 	}
@@ -2122,6 +2149,27 @@ func (_u *UserUpdateOne) SetNillableFrozenBalance(v *float64) *UserUpdateOne {
 // AddFrozenBalance adds value to the "frozen_balance" field.
 func (_u *UserUpdateOne) AddFrozenBalance(v float64) *UserUpdateOne {
 	_u.mutation.AddFrozenBalance(v)
+	return _u
+}
+
+// SetBonusBalance sets the "bonus_balance" field.
+func (_u *UserUpdateOne) SetBonusBalance(v float64) *UserUpdateOne {
+	_u.mutation.ResetBonusBalance()
+	_u.mutation.SetBonusBalance(v)
+	return _u
+}
+
+// SetNillableBonusBalance sets the "bonus_balance" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableBonusBalance(v *float64) *UserUpdateOne {
+	if v != nil {
+		_u.SetBonusBalance(*v)
+	}
+	return _u
+}
+
+// AddBonusBalance adds value to the "bonus_balance" field.
+func (_u *UserUpdateOne) AddBonusBalance(v float64) *UserUpdateOne {
+	_u.mutation.AddBonusBalance(v)
 	return _u
 }
 
@@ -3158,6 +3206,12 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if value, ok := _u.mutation.AddedFrozenBalance(); ok {
 		_spec.AddField(user.FieldFrozenBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BonusBalance(); ok {
+		_spec.SetField(user.FieldBonusBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBonusBalance(); ok {
+		_spec.AddField(user.FieldBonusBalance, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.Concurrency(); ok {
 		_spec.SetField(user.FieldConcurrency, field.TypeInt, value)

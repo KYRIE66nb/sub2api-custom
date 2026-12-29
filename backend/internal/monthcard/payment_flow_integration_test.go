@@ -55,6 +55,19 @@ func paymentFlowDB(t *testing.T) (*sql.DB, *dbent.Client) {
 	return db, client
 }
 
+// Bonus includes any temporarily reserved by an image job. Check the persisted
+// split separately from the amount available to spend while a hold is open.
+func checkWallet(t *testing.T, db *sql.DB, userID int64, available, bonus, frozen float64) {
+	t.Helper()
+	var gotAvailable, gotBonus, gotFrozen float64
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		"SELECT balance, bonus_balance, frozen_balance FROM users WHERE id=$1", userID).
+		Scan(&gotAvailable, &gotBonus, &gotFrozen))
+	require.Equal(t, available, gotAvailable)
+	require.Equal(t, bonus, gotBonus)
+	require.Equal(t, frozen, gotFrozen)
+}
+
 // Exercise the real payment/redeem repositories and refund transport, not just
 // the reward calculation. The gateway is local and never contacts a provider.
 func TestEnterpriseRewardPaymentAndRefund(t *testing.T) {
@@ -104,12 +117,13 @@ func TestEnterpriseRewardPaymentAndRefund(t *testing.T) {
 		return o.ID
 	}
 	charge("first", 400)
+	checkWallet(t, db, u.ID, 400, 0, 0)
 	id := charge("second", 600)
 	check := func(balance, earned float64) {
 		t.Helper()
 		user, err := client.User.Get(ctx, u.ID)
 		require.NoError(t, err)
-		require.Equal(t, balance, user.Balance)
+		checkWallet(t, db, u.ID, balance, earned, 0)
 		require.Equal(t, 1000.0, user.TotalRecharged)
 		progress, err := svc.CurrentEnterpriseReward(ctx, u.ID)
 		require.NoError(t, err)
@@ -131,6 +145,166 @@ func TestEnterpriseRewardPaymentAndRefund(t *testing.T) {
 	require.Equal(t, 100.0, result.RewardReversed)
 	require.Equal(t, int32(1), attempts.Load())
 	check(400, 0)
+}
+
+func TestRechargeBonusWalletPaymentSpendAndRefund(t *testing.T) {
+	db, client := paymentFlowDB(t)
+	ctx := t.Context()
+	users := repository.NewUserRepository(client, db)
+	redeem := service.NewRedeemService(repository.NewRedeemCodeRepository(client), users, nil, nil, nil, client, nil, nil)
+	svc := service.NewPaymentService(client, payment.NewRegistry(), payment.NewDefaultLoadBalancer(client, nil), redeem, nil, nil, users, nil, nil)
+	u, err := client.User.Create().SetEmail("bonus@test.invalid").SetPasswordHash("test").SetBalance(5).Save(ctx)
+	require.NoError(t, err)
+	key, err := client.APIKey.Create().SetUserID(u.ID).SetName("wallet").SetKey("local-wallet-test-key").Save(ctx)
+	require.NoError(t, err)
+	var attempts atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("act") != "refund" || r.FormValue("money") != "100.00" {
+			t.Error("a full refund must return only the amount paid to the provider")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch attempts.Add(1) {
+		case 1:
+			_, _ = w.Write([]byte(`{"code":-1,"msg":"declined"}`))
+			return
+		case 3:
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":1,"msg":"refund successful"}`))
+	}))
+	t.Cleanup(gateway.Close)
+	cfg, err := json.Marshal(map[string]string{"pid": "1001", "pkey": "local-test", "apiBase": gateway.URL,
+		"notifyUrl": "https://merchant.test/notify", "returnUrl": "https://merchant.test/return"})
+	require.NoError(t, err)
+	instance, err := client.PaymentProviderInstance.Create().SetProviderKey(payment.TypeEasyPay).SetName("wallet-test").
+		SetConfig(string(cfg)).SetSupportedTypes(payment.TypeWxpay).SetRefundEnabled(true).SetAllowUserRefund(true).Save(ctx)
+	require.NoError(t, err)
+	charge := func(code, mode string, amount, bonus float64) int64 {
+		t.Helper()
+		id := strconv.FormatInt(instance.ID, 10)
+		snapshot := map[string]any{"provider_instance_id": id, "provider_key": payment.TypeEasyPay,
+			"merchant_id": "1001", "account_type": service.AccountTypePersonal, "schema_version": 1}
+		if mode != "" {
+			snapshot["recharge_bonus_mode"] = mode
+		}
+		o, err := client.PaymentOrder.Create().SetUserID(u.ID).SetUserName("Test").SetUserEmail(u.Email).
+			SetOrderType(payment.OrderTypeBalance).SetAmount(amount).SetBonusAmount(bonus).SetPayAmount(amount - bonus).
+			SetRechargeCode(code).SetPaymentType(payment.TypeWxpay).SetOutTradeNo("sub2_" + code).SetPaymentTradeNo("trade_" + code).
+			SetProviderInstanceID(id).SetProviderKey(payment.TypeEasyPay).SetProviderSnapshot(snapshot).
+			SetStatus(service.OrderStatusPaid).SetPaidAt(time.Now()).SetExpiresAt(time.Now().Add(time.Hour)).
+			SetClientIP("127.0.0.1").SetSrcHost("example.test").Save(ctx)
+		require.NoError(t, err)
+		require.NoError(t, svc.ExecuteBalanceFulfillment(ctx, o.ID))
+		require.NoError(t, svc.ExecuteBalanceFulfillment(ctx, o.ID))
+		return o.ID
+	}
+	check := func(balance, bonus, frozen float64) {
+		t.Helper()
+		checkWallet(t, db, u.ID, balance, bonus, frozen)
+	}
+	check(5, 0, 0)
+	id := charge("refund", "bonus", 110, 10)
+	check(115, 10, 0)
+	refund := func(orderID int64) bool {
+		t.Helper()
+		plan, early, err := svc.PrepareRefund(ctx, orderID, 110, "test", true, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		result, err := svc.ExecuteRefund(ctx, plan)
+		require.NoError(t, err)
+		return result.Success
+	}
+	require.False(t, refund(id))
+	check(115, 10, 0) // A rejected refund restores the original split.
+	charge("discount", "discount", 100, 10)
+	check(215, 10, 0)
+	require.True(t, refund(id))
+	require.Equal(t, int32(2), attempts.Load())
+	check(105, 0, 0) // The refunded bonus must not survive alongside other principal.
+	charge("legacy", "", 50, 5)
+	check(155, 0, 0)
+	partial := charge("new", "bonus", 220, 20)
+	check(375, 20, 0)
+	// Recover the original split from the audit record after an uncertain refund.
+	require.False(t, refund(partial))
+	check(265, 10, 0)
+	pending, err := client.PaymentOrder.Get(ctx, partial)
+	require.NoError(t, err)
+	require.Equal(t, service.OrderStatusRefundPending, pending.Status)
+	resolved, err := svc.ConfirmBalanceRefund(ctx, partial, service.ConfirmBalanceRefundInput{
+		Outcome: payment.ProviderStatusFailed, UpdatedAt: pending.UpdatedAt, Reference: "confirmed-declined",
+	})
+	require.NoError(t, err)
+	require.True(t, resolved.Resolved)
+	check(375, 20, 0)
+	require.True(t, refund(partial))
+	check(265, 10, 0)
+
+	billing := repository.NewUsageBillingRepository(client, db)
+	debit := func(id string, cost float64) *service.UsageBillingCommand {
+		return &service.UsageBillingCommand{RequestID: id, APIKeyID: key.ID, UserID: u.ID, BalanceCost: cost}
+	}
+	once := debit("first", 250)
+	for _, want := range []bool{true, false} {
+		result, err := billing.Apply(ctx, once)
+		require.NoError(t, err)
+		require.Equal(t, want, result.Applied)
+		check(15, 10, 0)
+	}
+	hold := func(batch string) *service.BatchImageBalanceHoldCommand {
+		t.Helper()
+		cmd := &service.BatchImageBalanceHoldCommand{RequestID: service.BatchImageHoldRequestID(batch),
+			BatchID: batch, UserID: u.ID, APIKeyID: key.ID, HoldAmount: 12}
+		result, err := billing.ReserveBatchImageBalance(ctx, cmd)
+		require.NoError(t, err)
+		require.True(t, result.Applied)
+		check(3, 10, 12)
+		wallet, err := users.GetByID(ctx, u.ID)
+		require.NoError(t, err)
+		require.Zero(t, wallet.CashBalance())
+		require.Equal(t, 3.0, wallet.AvailableBonusBalance())
+		return cmd
+	}
+	release := hold("cancel")
+	release.RequestID, release.RequestFingerprint = service.BatchImageReleaseRequestID(release.BatchID), ""
+	_, err = billing.ReleaseBatchImageBalance(ctx, release)
+	require.NoError(t, err)
+	check(15, 10, 0)
+	capture := hold("complete")
+	capture.RequestID, capture.RequestFingerprint = service.BatchImageCaptureRequestID(capture.BatchID), ""
+	capture.ActualAmount, capture.Usage = 3, debit(capture.RequestID, 0)
+	_, err = billing.CaptureBatchImageBalance(ctx, capture)
+	require.NoError(t, err)
+	check(12, 10, 0)
+
+	// Only the excess over the last two dollars of principal consumes bonus.
+	outcomes, err := billing.ApplyBatch(ctx, []*service.UsageBillingCommand{debit("a", 1.5), debit("b", 1.25)})
+	require.NoError(t, err)
+	for _, outcome := range outcomes {
+		require.NoError(t, outcome.Err)
+		require.True(t, outcome.Result.Applied)
+	}
+	check(9.25, 9.25, 0)
+	cashOrder := charge("again", "bonus", 5, 0)
+	check(14.25, 9.25, 0)
+	errs := make(chan error, 8)
+	for i := range cap(errs) {
+		go func() {
+			_, err := billing.Apply(ctx, debit(fmt.Sprintf("parallel-%d", i), 1))
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		require.NoError(t, <-errs)
+	}
+	check(6.25, 6.25, 0)
+	require.ErrorContains(t, svc.RequestRefund(ctx, cashOrder, u.ID, "test"), "BALANCE_NOT_ENOUGH")
+	require.Equal(t, int32(4), attempts.Load())
+	overdraft, err := billing.Apply(ctx, debit("overdraft", 7))
+	require.NoError(t, err)
+	require.True(t, overdraft.BalanceOverdrafted)
+	check(-0.75, 0, 0)
 }
 
 func TestMonthCardPaymentFullMigrationsFulfillmentRefundAndRecovery(t *testing.T) {

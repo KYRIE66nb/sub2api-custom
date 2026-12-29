@@ -53231,6 +53231,8 @@ type UserMutation struct {
 	addbalance                     *float64
 	frozen_balance                 *float64
 	addfrozen_balance              *float64
+	bonus_balance                  *float64
+	addbonus_balance               *float64
 	concurrency                    *int
 	addconcurrency                 *int
 	status                         *string
@@ -53779,6 +53781,62 @@ func (m *UserMutation) AddedFrozenBalance() (r float64, exists bool) {
 func (m *UserMutation) ResetFrozenBalance() {
 	m.frozen_balance = nil
 	m.addfrozen_balance = nil
+}
+
+// SetBonusBalance sets the "bonus_balance" field.
+func (m *UserMutation) SetBonusBalance(f float64) {
+	m.bonus_balance = &f
+	m.addbonus_balance = nil
+}
+
+// BonusBalance returns the value of the "bonus_balance" field in the mutation.
+func (m *UserMutation) BonusBalance() (r float64, exists bool) {
+	v := m.bonus_balance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBonusBalance returns the old "bonus_balance" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldBonusBalance(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBonusBalance is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBonusBalance requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBonusBalance: %w", err)
+	}
+	return oldValue.BonusBalance, nil
+}
+
+// AddBonusBalance adds f to the "bonus_balance" field.
+func (m *UserMutation) AddBonusBalance(f float64) {
+	if m.addbonus_balance != nil {
+		*m.addbonus_balance += f
+	} else {
+		m.addbonus_balance = &f
+	}
+}
+
+// AddedBonusBalance returns the value that was added to the "bonus_balance" field in this mutation.
+func (m *UserMutation) AddedBonusBalance() (r float64, exists bool) {
+	v := m.addbonus_balance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBonusBalance resets all changes to the "bonus_balance" field.
+func (m *UserMutation) ResetBonusBalance() {
+	m.bonus_balance = nil
+	m.addbonus_balance = nil
 }
 
 // SetConcurrency sets the "concurrency" field.
@@ -55437,7 +55495,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 26)
+	fields := make([]string, 0, 27)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -55464,6 +55522,9 @@ func (m *UserMutation) Fields() []string {
 	}
 	if m.frozen_balance != nil {
 		fields = append(fields, user.FieldFrozenBalance)
+	}
+	if m.bonus_balance != nil {
+		fields = append(fields, user.FieldBonusBalance)
 	}
 	if m.concurrency != nil {
 		fields = append(fields, user.FieldConcurrency)
@@ -55542,6 +55603,8 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.Balance()
 	case user.FieldFrozenBalance:
 		return m.FrozenBalance()
+	case user.FieldBonusBalance:
+		return m.BonusBalance()
 	case user.FieldConcurrency:
 		return m.Concurrency()
 	case user.FieldStatus:
@@ -55603,6 +55666,8 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldBalance(ctx)
 	case user.FieldFrozenBalance:
 		return m.OldFrozenBalance(ctx)
+	case user.FieldBonusBalance:
+		return m.OldBonusBalance(ctx)
 	case user.FieldConcurrency:
 		return m.OldConcurrency(ctx)
 	case user.FieldStatus:
@@ -55708,6 +55773,13 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetFrozenBalance(v)
+		return nil
+	case user.FieldBonusBalance:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBonusBalance(v)
 		return nil
 	case user.FieldConcurrency:
 		v, ok := value.(int)
@@ -55842,6 +55914,9 @@ func (m *UserMutation) AddedFields() []string {
 	if m.addfrozen_balance != nil {
 		fields = append(fields, user.FieldFrozenBalance)
 	}
+	if m.addbonus_balance != nil {
+		fields = append(fields, user.FieldBonusBalance)
+	}
 	if m.addconcurrency != nil {
 		fields = append(fields, user.FieldConcurrency)
 	}
@@ -55866,6 +55941,8 @@ func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedBalance()
 	case user.FieldFrozenBalance:
 		return m.AddedFrozenBalance()
+	case user.FieldBonusBalance:
+		return m.AddedBonusBalance()
 	case user.FieldConcurrency:
 		return m.AddedConcurrency()
 	case user.FieldBalanceNotifyThreshold:
@@ -55896,6 +55973,13 @@ func (m *UserMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddFrozenBalance(v)
+		return nil
+	case user.FieldBonusBalance:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBonusBalance(v)
 		return nil
 	case user.FieldConcurrency:
 		v, ok := value.(int)
@@ -56017,6 +56101,9 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldFrozenBalance:
 		m.ResetFrozenBalance()
+		return nil
+	case user.FieldBonusBalance:
+		m.ResetBonusBalance()
 		return nil
 	case user.FieldConcurrency:
 		m.ResetConcurrency()

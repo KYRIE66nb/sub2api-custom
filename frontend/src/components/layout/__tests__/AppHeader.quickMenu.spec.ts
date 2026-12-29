@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   userUnread: 7,
   adminUnread: 3,
   balance: 42.5 as number | undefined,
+  bonusBalance: undefined as number | undefined,
+  cashBalance: undefined as number | undefined,
   frozenBalance: 7.5,
   userRefreshStatus: 'success' as 'idle' | 'loading' | 'success' | 'error',
   settings: {
@@ -81,6 +83,8 @@ vi.mock('@/stores', () => ({
       account_type: state.accountType,
       role: state.isAdmin ? 'admin' : 'user',
       balance: state.balance,
+      bonus_balance: state.bonusBalance,
+      cash_balance: state.cashBalance,
       frozen_balance: state.frozenBalance,
     },
     get userRefreshStatus() { return state.userRefreshStatus },
@@ -158,6 +162,8 @@ describe('AppHeader top quick menu', () => {
     state.supportTicketsEnabled = true
     state.paymentEnabled = true
     state.balance = 42.5
+    state.bonusBalance = undefined
+    state.cashBalance = undefined
     state.frozenBalance = 7.5
     state.userRefreshStatus = 'success'
     state.settings.top_quick_menu_items = []
@@ -386,6 +392,36 @@ describe('AppHeader top quick menu', () => {
     expect(routerPush).not.toHaveBeenCalled()
   })
 
+  it.each(['personal', 'enterprise'] as const)('splits cash and bonus without counting bonus twice for %s accounts', accountType => {
+    state.accountType = accountType
+    state.bonusBalance = 12.25
+    const view = mountHeader()
+    const button = view.get('[data-testid="header-balance"]')
+    expect(button.get('.header-balance-value').text()).toBe('$30.25')
+    expect(button.get('.header-bonus-value').text()).toContain('$12.25')
+    expect(button.attributes('aria-label')).toContain('$12.25')
+    const detail = view.get('[data-testid="header-balance-details"]').text()
+    for (const amount of ['$30.25', '$12.25', '$42.50', '$7.50', '$50.00']) {
+      expect(detail).toContain(amount)
+    }
+  })
+
+  it('preserves debt when the wallet has no bonus field', () => {
+    state.balance = -12.75
+    const button = mountHeader().get('[data-testid="header-balance"]')
+    expect(button.get('.header-balance-value').text()).toBe('$-12.75')
+    expect(button.get('.header-bonus-value').text()).toContain('$0.00')
+  })
+
+  it('uses an explicit zero cash amount when only bonus funds remain', () => {
+    state.balance = 22.5
+    state.cashBalance = 0
+    state.bonusBalance = 22.5
+    const button = mountHeader().get('[data-testid="header-balance"]')
+    expect(button.get('.header-balance-value').text()).toBe('$0.00')
+    expect(button.get('.header-bonus-value').text()).toContain('$22.50')
+  })
+
   it('formats a real zero balance as $0.00', () => {
     state.balance = 0
     const view = mountHeader()
@@ -404,6 +440,7 @@ describe('AppHeader top quick menu', () => {
     state.userRefreshStatus = 'error'
     const errorView = mountHeader()
     expect(errorView.get('[data-testid="header-balance"]').text()).toContain('$--')
+    expect(errorView.get('.header-bonus-value').text()).toContain('$--')
   })
 
   it('toggles and persists the theme from the header', async () => {

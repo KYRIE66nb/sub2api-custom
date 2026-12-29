@@ -479,7 +479,7 @@ func (s *PaymentService) doBalance(ctx context.Context, o *dbent.PaymentOrder, l
 	case redeemActionRedeem:
 		// Code exists but unused — skip creation, proceed to redeem
 	}
-	if _, err := s.redeemService.redeemForPaymentFulfillment(context.WithValue(ctx, ctxKeyEnterprisePayment{}, paymentOrderAccountType(o)), o.UserID, o.RechargeCode); err != nil {
+	if _, err := s.redeemService.redeemForPaymentFulfillment(context.WithValue(ctx, ctxKeyEnterprisePayment{}, paymentOrderAccountType(o)), o.UserID, o.RechargeCode, paymentWalletBonus(o)); err != nil {
 		return fmt.Errorf("redeem balance: %w", err)
 	}
 	if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {

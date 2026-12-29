@@ -17,7 +17,7 @@ vi.mock('@/api', () => ({
   authAPI: { getPublicSettings: vi.fn().mockResolvedValue({}) },
 }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ user: { balance: 10, concurrency: 2 }, refreshUser }),
+  useAuthStore: () => ({ user: { balance: 10, bonus_balance: 3.5, concurrency: 2 }, refreshUser }),
 }))
 vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
@@ -53,6 +53,16 @@ describe('RedeemView refresh after redemption', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('keeps the remaining bonus distinct from the current cash balance', async () => {
+    const view = mount(RedeemView, {
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } },
+    })
+    await flushPromises()
+    expect(view.text()).toContain('$6.50')
+    expect(view.text()).toContain('common.bonusBalance: $3.50')
+    view.unmount()
   })
 
   it.each(['balance', 'concurrency', 'subscription'])(

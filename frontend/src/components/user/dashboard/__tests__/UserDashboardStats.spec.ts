@@ -82,6 +82,14 @@ function cardPlatforms(w: VueWrapper): string[] {
 }
 
 describe('UserDashboardStats 按平台拆分', () => {
+  it('shows the cash and gift lines without folding the bonus into the displayed cash amount', async () => {
+    const w = mountStats(makeStats())
+    await w.setProps({ balance: 120.5, bonusBalance: 20 })
+    const wallet = w.get('.dashboard-metric').text()
+    expect(wallet).toContain('$100.50')
+    expect(wallet).toContain('common.bonusBalance: $20.00')
+  })
+
   it('只有用量的平台才产生卡片；三档全空的限额记录不产生卡片', () => {
     const w = mountStats(
       makeStats({ total_actual_cost: 0.03, today_actual_cost: 0.03, by_platform: [usage('grok', 0.03)] }),

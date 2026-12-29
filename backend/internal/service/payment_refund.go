@@ -164,8 +164,8 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if err != nil {
 		return fmt.Errorf("get user: %w", err)
 	}
-	if u.Balance < o.Amount {
-		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+	if refundableWalletAmount(u, o, o.Amount) < o.Amount {
+		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "可退本金不足，其他订单的赠金不可用于退款")
 	}
 	reversal, _, err := s.enterpriseRewardRefundPreview(ctx, o, o.Amount)
 	if err != nil {
@@ -309,10 +309,11 @@ func (s *PaymentService) prepDeduct(ctx context.Context, o *dbent.PaymentOrder, 
 		return nil
 	}
 	p.DeductionType = payment.DeductionTypeBalance
-	if u.Balance < p.RefundAmount && !force {
+	available := refundableWalletAmount(u, o, p.RefundAmount)
+	if available < p.RefundAmount && !force {
 		return &RefundResult{Success: false, Warning: "user balance is insufficient for deduction, use force", RequireForce: true}
 	}
-	p.BalanceToDeduct = math.Max(0, math.Min(p.RefundAmount, u.Balance))
+	p.BalanceToDeduct = math.Min(p.RefundAmount, available)
 	return nil
 }
 
@@ -666,11 +667,9 @@ func (s *PaymentService) applyRefundFinalDeduction(ctx context.Context, p *Refun
 		return nil
 	}
 	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
-		deducted, err := s.deductAvailableBalance(ctx, p.Order.UserID, p.BalanceToDeduct)
-		if err != nil {
+		if err := s.holdRefundWallet(ctx, p); err != nil {
 			return fmt.Errorf("deduction: %w", err)
 		}
-		p.BalanceToDeduct = deducted
 	}
 	if p.DeductionType == payment.DeductionTypeSubscription && p.SubDaysToDeduct > 0 && p.SubscriptionID > 0 {
 		if _, err := s.subscriptionSvc.ExtendSubscription(ctx, p.SubscriptionID, -p.SubDaysToDeduct); err != nil {
@@ -760,6 +759,7 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 			"gatewayError":    psErrMsg(gErr),
 			"rollbackError":   psErrMsg(rollbackErr),
 			"balanceDeducted": p.BalanceToDeduct,
+			"bonusDeducted":   p.BonusToDeduct,
 			"subDaysDeducted": p.SubDaysToDeduct,
 		}); err != nil {
 			return nil, err
@@ -781,7 +781,7 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 // returnHeldRefundDeduction 归还进入 REFUND_PENDING 时保留的扣减；ctx 携带事务时随事务提交或回滚。
 func (s *PaymentService) returnHeldRefundDeduction(ctx context.Context, p *RefundPlan) error {
 	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
-		if err := s.restoreRefundBalance(ctx, p.Order.UserID, p.BalanceToDeduct); err != nil {
+		if err := s.restoreRefundBalance(ctx, p.Order.UserID, p.BalanceToDeduct, p.BonusToDeduct); err != nil {
 			return fmt.Errorf("return held balance deduction: %w", err)
 		}
 	}
@@ -822,6 +822,7 @@ type refundPendingAuditDetail struct {
 	DeductionHeld       bool    `json:"deductionHeld,omitempty"`
 	DeductionType       string  `json:"deductionType,omitempty"`
 	BalanceDeducted     float64 `json:"balanceDeducted"`
+	BonusDeducted       float64 `json:"bonusDeducted,omitempty"`
 	SubDaysDeducted     int     `json:"subDaysDeducted"`
 	SubscriptionID      int64   `json:"subscriptionID,omitempty"`
 	// Recovery preserves the original request time instead of restarting the provider's grace period.
@@ -837,6 +838,7 @@ func (d refundPendingAuditDetail) applyTo(p *RefundPlan) {
 		p.DeductionType = payment.DeductionTypeNone
 	}
 	p.BalanceToDeduct = d.BalanceDeducted
+	p.BonusToDeduct = d.BonusDeducted
 	p.SubDaysToDeduct = d.SubDaysDeducted
 	p.SubscriptionID = d.SubscriptionID
 }
@@ -918,7 +920,7 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
 	}
-	detail, err := json.Marshal(map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "force": p.Force})
+	detail, err := json.Marshal(map[string]any{"refundAmount": p.RefundAmount, "reason": p.Reason, "balanceDeducted": p.BalanceToDeduct, "bonusDeducted": p.BonusToDeduct, "force": p.Force})
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund audit: %w", err)
 	}
@@ -950,6 +952,7 @@ func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, r
 		DeductionHeld:   true,
 		DeductionType:   p.DeductionType,
 		BalanceDeducted: p.BalanceToDeduct,
+		BonusDeducted:   p.BonusToDeduct,
 		SubDaysDeducted: p.SubDaysToDeduct,
 		SubscriptionID:  p.SubscriptionID,
 		RequestedAt:     requestedAt,
@@ -1007,7 +1010,7 @@ func refundResponseID(resp *payment.RefundResponse) string {
 
 func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr error) bool {
 	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
-		if err := s.restoreRefundBalance(ctx, p.Order.UserID, p.BalanceToDeduct); err != nil {
+		if err := s.restoreRefundBalance(ctx, p.Order.UserID, p.BalanceToDeduct, p.BonusToDeduct); err != nil {
 			slog.Error("[CRITICAL] rollback failed", "orderID", p.OrderID, "amount", p.BalanceToDeduct, "error", err)
 			s.writeAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", "admin", map[string]any{"gatewayError": psErrMsg(gErr), "rollbackError": psErrMsg(err), "balanceDeducted": p.BalanceToDeduct})
 			return false

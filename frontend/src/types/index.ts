@@ -86,7 +86,9 @@ export interface User {
   wechat_bound?: boolean
   role: 'admin' | 'user' // User role for authorization
   account_type?: 'personal' | 'enterprise' // 账户类型；缺省视为 personal
-  balance: number // User balance for API usage
+  balance: number // Total available for API usage, including any remaining bonus
+  cash_balance?: number
+  bonus_balance?: number
   frozen_balance?: number // Balance currently held by async batch jobs
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit

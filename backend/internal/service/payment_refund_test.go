@@ -124,6 +124,17 @@ func TestPrepareRefundRejectsLegacyGuessedProviderInstance(t *testing.T) {
 	require.Equal(t, "REFUND_DISABLED", infraerrors.Reason(err))
 }
 
+func TestRefundWalletLimitsReclaimToThisOrdersGift(t *testing.T) {
+	order := &dbent.PaymentOrder{OrderType: payment.OrderTypeBalance, Amount: 110, BonusAmount: 10,
+		ProviderSnapshot: map[string]any{"recharge_bonus_mode": RechargeBonusModeBonus}}
+	u := &User{Balance: 75, BonusBalance: 25}
+	require.Equal(t, 55.0, refundableWalletAmount(u, order, 55))
+	require.Equal(t, 60.0, refundableWalletAmount(u, order, 110))
+	require.Equal(t, 5.0, refundBonusShare(order, 55).InexactFloat64())
+	order.ProviderSnapshot = nil
+	require.Equal(t, 50.0, refundableWalletAmount(u, order, 110))
+}
+
 func TestPrepDeductBalanceRequiresForceWhenBalanceIsInsufficient(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

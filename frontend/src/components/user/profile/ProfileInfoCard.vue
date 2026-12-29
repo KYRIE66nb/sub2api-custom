@@ -66,8 +66,11 @@
                 <p class="text-xs font-medium uppercase tracking-[0.16em] text-gray-400 dark:text-gray-500">
                   {{ t('profile.accountBalance') }}
                 </p>
-                <p class="mt-1 text-lg font-semibold text-gray-900 dark:text-white">
-                  {{ formatCurrency(user?.balance || 0) }}
+                <p class="mt-1 break-all text-lg font-semibold tabular-nums text-gray-900 dark:text-white">
+                  {{ formatCurrency(wallet.cash) }}
+                </p>
+                <p class="break-words text-xs tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {{ t('common.bonusBalance') }}: {{ formatCurrency(wallet.bonus) }}
                 </p>
               </div>
               <div
@@ -182,6 +185,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { walletAmounts } from '@/utils/walletBalance'
 import Icon from '@/components/icons/Icon.vue'
 import ProfileAvatarCard from '@/components/user/profile/ProfileAvatarCard.vue'
 import ProfileEditForm from '@/components/user/profile/ProfileEditForm.vue'
@@ -208,6 +212,7 @@ const props = withDefaults(defineProps<{
 })
 
 const { t } = useI18n()
+const wallet = computed(() => walletAmounts(props.user))
 
 function normalizeBindingStatus(binding: boolean | UserAuthBindingStatus | undefined): boolean | null {
   if (typeof binding === 'boolean') {

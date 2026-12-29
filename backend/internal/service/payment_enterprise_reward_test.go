@@ -112,6 +112,7 @@ func TestEnterpriseRewardCampaignLifecycle(t *testing.T) {
 		u, err := s.entClient.User.Get(ctx, user)
 		require.NoError(t, err)
 		require.Equal(t, earned, u.Balance)
+		require.Equal(t, earned, u.BonusBalance)
 		require.Zero(t, u.TotalRecharged, "gifts must not count as a fresh top-up")
 	}
 	require.NoError(t, complete(order(5000, now, AccountTypePersonal)))

@@ -47,7 +47,8 @@
             <div class="card p-5">
               <p class="text-xs font-medium text-gray-400 dark:text-gray-500">{{ t('payment.rechargeAccount') }}</p>
               <p class="mt-1 text-base font-semibold text-gray-900 dark:text-white">{{ user?.username || '' }}</p>
-              <p class="mt-0.5 text-sm font-medium text-green-600 dark:text-green-400">{{ t('payment.currentBalance') }}: {{ user?.balance?.toFixed(2) || '0.00' }}</p>
+              <p class="mt-0.5 text-sm font-medium tabular-nums text-green-600 dark:text-green-400">{{ t('payment.currentBalance') }}: ${{ wallet.cash.toFixed(2) }}</p>
+              <p class="mt-0.5 text-xs tabular-nums text-gray-600 dark:text-gray-300">{{ t('common.bonusBalance') }}: ${{ wallet.bonus.toFixed(2) }}</p>
               <section v-if="activeReward" class="mt-4 space-y-2 border-t border-gray-100 pt-4 dark:border-dark-700" data-testid="enterprise-reward-progress">
                 <div class="flex flex-wrap items-baseline justify-between gap-1">
                   <h2 class="break-all text-sm font-semibold text-gray-900 dark:text-white">{{ activeReward.name }}</h2>
@@ -435,6 +436,7 @@ import { useAppStore } from '@/stores'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { paymentAPI } from '@/api/payment'
 import { toBeijingDateTimeLocal } from '@/utils/beijingDateTime'
+import { walletAmounts } from '@/utils/walletBalance'
 import type { EnterpriseRewardProgress } from '@/types/payment'
 import { userGroupsAPI } from '@/api/groups'
 import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
@@ -488,6 +490,7 @@ const temporaryRateNow = useTemporaryRateNow()
 const userGroupRates = ref<Record<number, number>>({})
 
 const user = computed(() => authStore.user)
+const wallet = computed(() => walletAmounts(user.value))
 const isEnterprise = computed(() => authStore.isEnterprise === true)
 const activeSubscriptions = computed(() => subscriptionStore.activeSubscriptions)
 

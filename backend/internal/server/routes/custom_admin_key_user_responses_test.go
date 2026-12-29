@@ -109,7 +109,7 @@ func TestScopedAdminUserResponsesRequireIndependentPermissions(t *testing.T) {
 					for _, field := range []string{"subscriptions", "api_keys", "notes", "balance_notify_threshold", "balance_notify_extra_emails"} {
 						require.NotContains(t, data, field)
 					}
-					for _, field := range []string{"balance", "frozen_balance", "total_recharged"} {
+					for _, field := range []string{"balance", "cash_balance", "bonus_balance", "frozen_balance", "total_recharged"} {
 						require.Equal(t, tc.name == "同时授权余额", data[field] != nil, field)
 					}
 					for _, field := range []string{"allowed_groups", "restrict_public_groups", "group_rates"} {

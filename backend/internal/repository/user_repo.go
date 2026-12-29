@@ -994,31 +994,41 @@ func (r *userRepository) DeductBalance(ctx context.Context, id int64, amount flo
 	return nil
 }
 
-// DeductAvailableBalance atomically deducts min(amount, max(balance, 0)).
+// DeductAvailableBalance holds refundable principal, never promotional credit.
 // Unlike DeductBalance, this refund-specific operation never increases an
 // existing deficit or permits a concurrent deduction to cause an overdraft.
 func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (deducted float64, err error) {
-	if amount < 0 {
-		return 0, fmt.Errorf("deduction amount must be nonnegative")
+	deducted, _, err = r.DeductRefundWallet(ctx, id, amount, 0)
+	return deducted, err
+}
+
+// A refund may reclaim at most the refunded order's proportional gift.
+// Calculate both amounts under the same wallet lock for an exact reversal.
+func (r *userRepository) DeductRefundWallet(ctx context.Context, id int64, amount, bonusLimit float64) (deducted, bonus float64, err error) {
+	if amount < 0 || bonusLimit < 0 || bonusLimit > amount {
+		return 0, 0, fmt.Errorf("invalid refund deduction")
 	}
 	const updateSQL = `
 		WITH target AS (
-			SELECT id, balance
+			SELECT id, balance, bonus_balance,
+				GREATEST(balance-bonus_balance,0) AS cash,
+				LEAST(bonus_balance,GREATEST(balance,0),$3::numeric) AS bonus
 			FROM users
 			WHERE id = $2 AND deleted_at IS NULL
 			FOR UPDATE
 		), updated AS (
 			UPDATE users AS u
-			SET balance = target.balance - LEAST($1, GREATEST(target.balance, 0)), updated_at = NOW()
+			SET balance = target.balance - LEAST($1::numeric, target.cash + target.bonus),
+				bonus_balance = target.bonus_balance-target.bonus, updated_at = NOW()
 			FROM target
 			WHERE u.id = target.id AND u.deleted_at IS NULL
-			RETURNING target.balance - u.balance AS deducted
+			RETURNING target.balance - u.balance AS deducted, target.bonus
 		)
-		SELECT deducted FROM updated
+		SELECT deducted,bonus FROM updated
 	`
-	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, updateSQL, amount, id)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, updateSQL, amount, id, bonusLimit)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() {
 		if closeErr := rows.Close(); closeErr != nil && err == nil {
@@ -1027,14 +1037,14 @@ func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, a
 	}()
 	if !rows.Next() {
 		if rowsErr := rows.Err(); rowsErr != nil {
-			return 0, rowsErr
+			return 0, 0, rowsErr
 		}
-		return 0, service.ErrUserNotFound
+		return 0, 0, service.ErrUserNotFound
 	}
-	if err := rows.Scan(&deducted); err != nil {
-		return 0, err
+	if err := rows.Scan(&deducted, &bonus); err != nil {
+		return 0, 0, err
 	}
-	return deducted, rows.Err()
+	return deducted, bonus, rows.Err()
 }
 
 // AdjustBalance 原子地把 delta 累加到余额上，结果为负时整条语句不生效。

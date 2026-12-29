@@ -10,8 +10,11 @@
             <Icon name="creditCard" size="xl" class="text-on-primary" />
           </div>
           <p class="text-sm font-medium text-on-primary/80">{{ t('redeem.currentBalance') }}</p>
-          <p class="mt-2 text-4xl font-bold text-on-primary">
-            ${{ user?.balance?.toFixed(2) || '0.00' }}
+          <p class="mt-2 break-all text-4xl font-bold tabular-nums text-on-primary">
+            ${{ wallet.cash.toFixed(2) }}
+          </p>
+          <p class="mt-1 text-sm tabular-nums text-on-primary">
+            {{ t('common.bonusBalance') }}: ${{ wallet.bonus.toFixed(2) }}
           </p>
           <p class="mt-2 text-sm text-on-primary/80">
             {{ t('redeem.concurrency') }}: {{ user?.concurrency || 0 }} {{ t('redeem.requests') }}
@@ -375,6 +378,7 @@ import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
+import { walletAmounts } from '@/utils/walletBalance'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -382,6 +386,7 @@ const appStore = useAppStore()
 const subscriptionStore = useSubscriptionStore()
 
 const user = computed(() => authStore.user)
+const wallet = computed(() => walletAmounts(user.value))
 
 const redeemCode = ref('')
 const submitting = ref(false)

@@ -1,8 +1,10 @@
 package service
 
 import (
+	"math"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -21,6 +23,7 @@ type User struct {
 	PasswordHash         string
 	Role                 string
 	Balance              float64
+	BonusBalance         float64 // Remaining bonus, including any part reserved by a balance hold.
 	FrozenBalance        float64
 	Concurrency          int
 	Status               string
@@ -71,6 +74,20 @@ type User struct {
 
 	APIKeys       []APIKey
 	Subscriptions []UserSubscription
+}
+
+// AvailableBonusBalance is the spendable part of the bonus, not a credit on
+// top of Balance. A hold reserves principal before touching bonus funds.
+func (u *User) AvailableBonusBalance() float64 {
+	return math.Max(0, math.Min(u.Balance, u.BonusBalance))
+}
+
+func (u *User) CashBalance() float64 {
+	bonus := u.AvailableBonusBalance()
+	if bonus == 0 {
+		return u.Balance
+	}
+	return decimal.NewFromFloat(u.Balance).Sub(decimal.NewFromFloat(bonus)).Round(UsageBillingMonetaryScale).InexactFloat64()
 }
 
 func (u *User) IsAdmin() bool {

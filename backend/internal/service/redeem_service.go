@@ -14,6 +14,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/shopspring/decimal"
 )
 
 var (
@@ -393,15 +394,15 @@ func unsupportedRedeemTypeError(codeType string) error {
 
 // Redeem 使用兑换码
 func (s *RedeemService) Redeem(ctx context.Context, userID int64, code string) (*RedeemCode, error) {
-	return s.redeem(ctx, userID, code, enforceRedeemRateLimit)
+	return s.redeem(ctx, userID, code, enforceRedeemRateLimit, 0)
 }
 
 // redeemForPaymentFulfillment is restricted to trusted payment fulfillment.
 // Payment retries must not be blocked by, or contribute to, a user's public
 // redeem failure counter. All code validation and transactional updates remain
 // identical to the public redemption path.
-func (s *RedeemService) redeemForPaymentFulfillment(ctx context.Context, userID int64, code string) (*RedeemCode, error) {
-	return s.redeem(ContextSkipRedeemAffiliate(ctx), userID, code, bypassRedeemRateLimit)
+func (s *RedeemService) redeemForPaymentFulfillment(ctx context.Context, userID int64, code string, bonus float64) (*RedeemCode, error) {
+	return s.redeem(ContextSkipRedeemAffiliate(ctx), userID, code, bypassRedeemRateLimit, bonus)
 }
 
 // RedeemForAdminFulfillment is restricted to trusted admin fulfillment.
@@ -409,10 +410,10 @@ func (s *RedeemService) redeemForPaymentFulfillment(ctx context.Context, userID 
 // redeem failure counter. Unlike payment fulfillment, the normal redeem-level
 // affiliate rebate remains enabled.
 func (s *RedeemService) RedeemForAdminFulfillment(ctx context.Context, userID int64, code string) (*RedeemCode, error) {
-	return s.redeem(ctx, userID, code, bypassRedeemRateLimit)
+	return s.redeem(ctx, userID, code, bypassRedeemRateLimit, 0)
 }
 
-func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, rateLimitPolicy redeemRateLimitPolicy) (*RedeemCode, error) {
+func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, rateLimitPolicy redeemRateLimitPolicy, bonus float64) (*RedeemCode, error) {
 	if ctx.Value(ctxKeyEnterprisePayment{}) == nil {
 		if err := requirePersonalUser(ctx, s.userRepo, userID); err != nil {
 			return nil, err
@@ -513,6 +514,17 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 			}
 			if err := s.redeemUserRepo.ApplyRedeemBalanceAdjustment(txCtx, userID, amount); err != nil {
 				return nil, fmt.Errorf("update user balance: %w", err)
+			}
+		} else if bonus > 0 {
+			// Credit both buckets with the redemption, never on a later retry of
+			// the order. The payment code's face value already includes the gift.
+			if bonus > amount {
+				return nil, errors.New("payment bonus exceeds recharge amount")
+			}
+			principal := decimal.NewFromFloat(amount).Sub(decimal.NewFromFloat(bonus))
+			if err := tx.User.UpdateOneID(userID).AddBalance(amount).AddBonusBalance(bonus).
+				AddTotalRecharged(principal.InexactFloat64()).Exec(txCtx); err != nil {
+				return nil, fmt.Errorf("credit payment balance and bonus: %w", err)
 			}
 		} else if err := s.userRepo.UpdateBalance(txCtx, userID, amount); err != nil {
 			return nil, fmt.Errorf("update user balance: %w", err)

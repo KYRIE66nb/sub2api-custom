@@ -43,6 +43,31 @@ func TestBuildPaymentOrderProviderSnapshot_ExcludesSensitiveConfig(t *testing.T)
 	require.NotContains(t, snapshot, "merchant_id")
 }
 
+func TestRechargeBonusSnapshotControlsWalletSplit(t *testing.T) {
+	ctx := t.Context()
+	client := newPaymentConfigServiceTestClient(t)
+	user, err := client.User.Create().SetEmail("bonus-wallet@example.test").SetPasswordHash("hash").Save(ctx)
+	require.NoError(t, err)
+	svc := &PaymentService{entClient: client}
+	req := CreateOrderRequest{UserID: user.ID, PaymentType: payment.TypeAlipay, OrderType: payment.OrderTypeBalance,
+		ClientIP: "127.0.0.1", SrcHost: "example.test"}
+	for _, tc := range []struct {
+		mode     string
+		wantGift float64
+	}{
+		{RechargeBonusModeBonus, 10}, {RechargeBonusModeDiscount, 0},
+	} {
+		cfg := &PaymentConfig{MaxPendingOrders: 3, RechargeBonusMode: tc.mode}
+		order, err := svc.createOrderInTx(ctx, req, &User{ID: user.ID, Email: user.Email}, nil, cfg, 110, 100, 0, 100, 10, nil)
+		require.NoError(t, err)
+		cfg.RechargeBonusMode = RechargeBonusModeDiscount
+		saved, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, tc.mode, saved.ProviderSnapshot["recharge_bonus_mode"])
+		require.Equal(t, tc.wantGift, paymentWalletBonus(saved))
+	}
+}
+
 func TestCreateOrderInTx_WritesProviderSnapshot(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)

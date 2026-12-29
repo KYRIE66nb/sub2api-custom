@@ -231,7 +231,8 @@ func reconcileEnterpriseReward(ctx context.Context, client *dbent.Client, o *dbe
 	}
 	// Neither total_recharged nor the redeem/affiliate pipelines may count a gift.
 	// Do not clamp a clawback to zero: spending a gift must not make it refundable.
-	if _, err = client.ExecContext(ctx, `UPDATE users SET balance=balance+$2,updated_at=NOW() WHERE id=$1`, o.UserID, delta); err != nil {
+	if _, err = client.ExecContext(ctx, `UPDATE users SET balance=balance+$2,
+ bonus_balance=GREATEST(0,bonus_balance+$2),updated_at=NOW() WHERE id=$1`, o.UserID, delta); err != nil {
 		return decimal.Zero, err
 	}
 	detail, err := json.Marshal(map[string]any{"campaign_id": campaignID, "net_principal": principal, "reward_delta": delta, "net_reward": previous.Add(delta)})

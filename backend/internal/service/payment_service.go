@@ -140,6 +140,7 @@ type RefundPlan struct {
 	DeductBalance   bool
 	DeductionType   string
 	BalanceToDeduct float64
+	BonusToDeduct   float64 // subset of BalanceToDeduct, not an additional charge
 	SubDaysToDeduct int
 	SubscriptionID  int64
 	// deductionHeld 表示扣减已在进入 REFUND_PENDING 前执行并保留，终态收敛时不再重复扣减。

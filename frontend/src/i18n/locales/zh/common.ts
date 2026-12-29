@@ -67,6 +67,7 @@ export default {
     disabled: '已禁用',
 	    total: '总计',
 	    balance: '余额',
+	    bonusBalance: '赠金',
 	    availableBalance: '可用余额',
 	    frozenBalance: '冻结金额',
 	    totalBalance: '总余额',

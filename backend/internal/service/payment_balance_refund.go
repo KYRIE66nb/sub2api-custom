@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -16,11 +17,55 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
 )
 
 const refundRecoveryDelay = 5 * time.Minute
 
-func (s *PaymentService) restoreRefundBalance(ctx context.Context, uid int64, amount float64) error {
+func refundBonusShare(o *dbent.PaymentOrder, refund float64) decimal.Decimal {
+	gift := paymentWalletBonus(o)
+	if gift <= 0 || o.Amount <= 0 || refund <= 0 {
+		return decimal.Zero
+	}
+	// Refund amounts are denominated in credited units, not provider cash.
+	return decimal.NewFromFloat(gift).Mul(decimal.NewFromFloat(min(refund, o.Amount))).
+		DivRound(decimal.NewFromFloat(o.Amount), UsageBillingMonetaryScale)
+}
+
+func refundableWalletAmount(user *User, o *dbent.PaymentOrder, amount float64) float64 {
+	cash := decimal.NewFromFloat(math.Max(user.CashBalance(), 0))
+	share := decimal.Min(refundBonusShare(o, amount), decimal.NewFromFloat(user.AvailableBonusBalance()))
+	return cash.Add(share).InexactFloat64()
+}
+
+func (s *PaymentService) holdRefundWallet(ctx context.Context, p *RefundPlan) error {
+	limit := min(p.BalanceToDeduct, refundBonusShare(p.Order, p.RefundAmount).InexactFloat64())
+	var err error
+	if limit > 0 {
+		repo, ok := s.userRepo.(interface {
+			DeductRefundWallet(context.Context, int64, float64, float64) (float64, float64, error)
+		})
+		if !ok {
+			return errors.New("user repository cannot split a refund hold")
+		}
+		p.BalanceToDeduct, p.BonusToDeduct, err = repo.DeductRefundWallet(ctx, p.Order.UserID, p.BalanceToDeduct, limit)
+	} else {
+		p.BalanceToDeduct, err = s.deductAvailableBalance(ctx, p.Order.UserID, p.BalanceToDeduct)
+	}
+	return err
+}
+
+func (s *PaymentService) restoreRefundBalance(ctx context.Context, uid int64, amount, bonus float64) error {
+	if bonus < 0 || bonus > amount {
+		return errors.New("invalid refund bonus hold")
+	}
+	if bonus > 0 {
+		client := s.entClient
+		if tx := dbent.TxFromContext(ctx); tx != nil {
+			client = tx.Client()
+		}
+		return client.User.UpdateOneID(uid).AddBalance(amount).AddBonusBalance(bonus).Exec(ctx)
+	}
 	repo, ok := s.userRepo.(interface {
 		RestoreRefundBalance(context.Context, int64, float64) error
 	})
@@ -35,7 +80,7 @@ func recordManualRefundTx(ctx context.Context, client *dbent.Client, p *RefundPl
 		return nil
 	}
 	return createPaymentAuditLogTx(ctx, client, p.OrderID, "REFUND_MANUALLY_VERIFIED", map[string]any{
-		"reference": p.manualReference, "outcome": p.manualOutcome, "refundAmount": p.RefundAmount, "balanceDeducted": p.BalanceToDeduct,
+		"reference": p.manualReference, "outcome": p.manualOutcome, "refundAmount": p.RefundAmount, "balanceDeducted": p.BalanceToDeduct, "bonusDeducted": p.BonusToDeduct,
 	})
 }
 
@@ -77,9 +122,11 @@ func (s *PaymentService) executeBalanceRefund(ctx context.Context, p *RefundPlan
 	if held != nil {
 		held.applyTo(p)
 	} else if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
-		p.BalanceToDeduct, err = s.deductAvailableBalance(txCtx, p.Order.UserID, p.BalanceToDeduct)
-		if err != nil {
+		if err = s.holdRefundWallet(txCtx, p); err != nil {
 			return nil, fmt.Errorf("deduction: %w", err)
+		}
+		if !p.Force && p.BalanceToDeduct < p.RefundAmount {
+			return &RefundResult{RequireForce: true, Warning: "可退本金不足，其他订单的赠金不可用于退款，请核对后重试。"}, nil
 		}
 	}
 	p.deductionHeld = true
@@ -87,7 +134,7 @@ func (s *PaymentService) executeBalanceRefund(ctx context.Context, p *RefundPlan
 	detail := refundPendingAuditDetail{
 		RefundAmount: p.RefundAmount, GatewayAmount: p.GatewayAmount, Currency: PaymentOrderCurrency(p.Order),
 		Reason: p.Reason, Force: p.Force, DeductionHeld: true, DeductionType: p.DeductionType,
-		BalanceDeducted: p.BalanceToDeduct, RequestedAt: now, ClaimedAt: now,
+		BalanceDeducted: p.BalanceToDeduct, BonusDeducted: p.BonusToDeduct, RequestedAt: now, ClaimedAt: now,
 	}
 	raw, err := json.Marshal(detail)
 	if err != nil {

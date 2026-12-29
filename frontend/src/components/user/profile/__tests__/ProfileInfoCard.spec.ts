@@ -186,6 +186,16 @@ describe('ProfileInfoCard', () => {
     expect(wrapper.text()).not.toContain('legacy-user@wechat-connect.invalid')
   })
 
+  it('displays the remaining bonus below cash in the wallet overview', () => {
+    const wrapper = mount(ProfileInfoCard, {
+      props: { user: createUser({ balance: 10, bonus_balance: 3.5 }) },
+      global: { stubs: { Icon: true } }
+    })
+    const wallet = wrapper.get('[data-testid="profile-overview-metric-balance"]').text()
+    expect(wallet).toContain('$6.50')
+    expect(wallet).toContain('common.bonusBalance: $3.50')
+  })
+
   it('renders the approved overview hero and two-column content shell', () => {
     const wrapper = mount(ProfileInfoCard, {
       props: {
