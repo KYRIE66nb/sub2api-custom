@@ -817,7 +817,7 @@ func ProvideAPIKeyService(
 	return svc
 }
 
-// ProvideAgentService 创建代理服务，并把代理售价倍率接到所有扣费入口和客户侧价格展示上。
+// ProvideAgentService 创建代理服务，并把代理售价倍率接到所有扣费入口和客户侧价格展示上，把代理站品牌接到邮件上。
 // 集中在一处接线，漏接的话客户会按主站价扣费，或者看到的价格和扣费对不上。
 func ProvideAgentService(
 	repo AgentRepository,
@@ -827,13 +827,16 @@ func ProvideAgentService(
 	openAIGatewayService *OpenAIGatewayService,
 	batchImageService *BatchImagePublicService,
 	apiKeyService *APIKeyService,
+	emailService *EmailService,
 ) *AgentService {
 	markups := newAgentMarkupResolver(repo)
 	gatewayService.agentMarkups = markups
 	openAIGatewayService.agentMarkups = markups
 	batchImageService.agentMarkups = markups
 	apiKeyService.agentMarkups = markups
-	return NewAgentService(repo, affiliateService, settingService)
+	svc := NewAgentService(repo, affiliateService, settingService)
+	emailService.agentSites = svc.sites
+	return svc
 }
 
 // ProviderSet is the Wire provider set for all services

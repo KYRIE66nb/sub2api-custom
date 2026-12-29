@@ -20,7 +20,11 @@ type agentBrandRepoStub struct {
 	sites   map[string]AgentSite
 	siteErr error
 	loads   int
-	saved   []AgentBrand
+
+	live      AgentBrand
+	saved     []AgentBrand
+	submitted []AgentBrand
+	rejected  []string
 }
 
 func (r *agentBrandRepoStub) ListSites(context.Context) (map[string]AgentSite, error) {
@@ -30,6 +34,18 @@ func (r *agentBrandRepoStub) ListSites(context.Context) (map[string]AgentSite, e
 
 func (r *agentBrandRepoStub) SetBrand(_ context.Context, _ int64, brand AgentBrand) error {
 	r.saved = append(r.saved, brand)
+	return nil
+}
+
+func (r *agentBrandRepoStub) SubmitBrand(_ context.Context, _ int64, brand AgentBrand) error {
+	r.submitted = append(r.submitted, brand)
+	return nil
+}
+
+func (r *agentBrandRepoStub) Brand(context.Context, int64) (AgentBrand, error) { return r.live, nil }
+
+func (r *agentBrandRepoStub) RejectBrand(_ context.Context, _ int64, reason string) error {
+	r.rejected = append(r.rejected, reason)
 	return nil
 }
 
@@ -45,7 +61,6 @@ func TestAgentService_SetBrand(t *testing.T) {
 		want  error
 	}{
 		{"只填站名", AgentBrand{SiteName: "代理站"}, nil},
-		{"全部清空，恢复主站品牌", AgentBrand{}, nil},
 		{"站名 50 个字", AgentBrand{SiteName: strings.Repeat("站", 50)}, nil},
 		{"站名 51 个字", AgentBrand{SiteName: strings.Repeat("站", 51)}, ErrAgentSiteNameInvalid},
 		{"站名带换行", AgentBrand{SiteName: "a\nb"}, ErrAgentSiteNameInvalid},
@@ -58,6 +73,13 @@ func TestAgentService_SetBrand(t *testing.T) {
 		{"Logo 不是图片", AgentBrand{SiteName: "s", SiteLogo: "data:text/html;base64,PGI+"}, ErrAgentSiteLogoInvalid},
 		{"Logo 内容不是 base64", AgentBrand{SiteName: "s", SiteLogo: `data:image/png;base64,"><script>`}, ErrAgentSiteLogoInvalid},
 		{"Logo 是空文件", AgentBrand{SiteName: "s", SiteLogo: agentLogo("png", 0)}, ErrAgentSiteLogoInvalid},
+		{"联系方式和文档", AgentBrand{SiteName: "s", ContactInfo: "微信 abc", DocURL: "https://docs.example.com/a?b=1"}, nil},
+		{"只有联系方式没有站名", AgentBrand{ContactInfo: "微信 abc"}, ErrAgentSiteNameRequired},
+		{"联系方式过长", AgentBrand{SiteName: "s", ContactInfo: strings.Repeat("字", 201)}, ErrAgentContactInfoInvalid},
+		{"联系方式带换行", AgentBrand{SiteName: "s", ContactInfo: "a\nb"}, ErrAgentContactInfoInvalid},
+		{"文档链接不是网址", AgentBrand{SiteName: "s", DocURL: "docs"}, ErrAgentDocURLInvalid},
+		{"文档链接是脚本", AgentBrand{SiteName: "s", DocURL: "javascript:alert(1)"}, ErrAgentDocURLInvalid},
+		{"文档链接过长", AgentBrand{SiteName: "s", DocURL: "https://a.com/" + strings.Repeat("a", 500)}, ErrAgentDocURLInvalid},
 		{"公告只有标题", AgentBrand{SiteName: "s", AnnouncementTitle: "t"}, ErrAgentAnnouncementInvalid},
 		{"公告只有内容", AgentBrand{SiteName: "s", AnnouncementContent: "c"}, ErrAgentAnnouncementInvalid},
 		{"公告标题过长", AgentBrand{SiteName: "s", AnnouncementTitle: strings.Repeat("题", 101), AnnouncementContent: "c"}, ErrAgentAnnouncementInvalid},
@@ -68,22 +90,42 @@ func TestAgentService_SetBrand(t *testing.T) {
 			err := NewAgentService(repo, nil, nil).SetBrand(context.Background(), 7, tt.brand)
 			if tt.want != nil {
 				require.ErrorIs(t, err, tt.want)
-				require.Empty(t, repo.saved)
+				require.Empty(t, repo.submitted)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, []AgentBrand{tt.brand}, repo.saved)
+			require.Equal(t, []AgentBrand{tt.brand}, repo.submitted)
+			require.Empty(t, repo.saved, "没审核不能生效")
 		})
 	}
 
 	repo := &agentBrandRepoStub{agentRepoStub: agentRepoStub{agentID: 7, active: true}}
 	svc := NewAgentService(repo, nil, nil)
-	require.NoError(t, svc.SetBrand(context.Background(), 7, AgentBrand{SiteName: " 站 ", AnnouncementTitle: " t ", AnnouncementContent: "\nc\n"}))
-	require.Equal(t, []AgentBrand{{SiteName: "站", AnnouncementTitle: "t", AnnouncementContent: "c"}}, repo.saved)
+	require.NoError(t, svc.SetBrand(context.Background(), 7, AgentBrand{SiteName: " 站 ", AnnouncementTitle: " t ", AnnouncementContent: "\nc\n", ContactInfo: " q ", DocURL: " https://d.com "}))
+	repo.live = AgentBrand{SiteName: "站", AnnouncementTitle: "t", AnnouncementContent: "c", ContactInfo: "q", DocURL: "https://d.com"}
+	require.Equal(t, []AgentBrand{repo.live}, repo.submitted)
+
+	require.NoError(t, svc.SetBrand(context.Background(), 7, repo.live), "改回已生效的内容等于撤回提交")
+	require.NoError(t, svc.SetBrand(context.Background(), 7, AgentBrand{}), "跟随主站不用审核")
+	require.Equal(t, []AgentBrand{repo.live, {}}, repo.saved)
+	require.Len(t, repo.submitted, 1)
+
 	require.ErrorIs(t, svc.SetBrand(context.Background(), 8, AgentBrand{SiteName: "s"}), ErrAgentRequired)
 	repo.active = false
 	require.ErrorIs(t, svc.SetBrand(context.Background(), 7, AgentBrand{SiteName: "s"}), ErrAgentDisabled)
-	require.Len(t, repo.saved, 1)
+	require.ErrorIs(t, svc.SetBrand(context.Background(), 7, AgentBrand{}), ErrAgentDisabled)
+	require.Len(t, repo.submitted, 1)
+	require.Len(t, repo.saved, 2)
+}
+
+func TestAgentService_RejectBrandNeedsReason(t *testing.T) {
+	repo := &agentBrandRepoStub{}
+	svc := NewAgentService(repo, nil, nil)
+	for _, reason := range []string{"", " \n", strings.Repeat("字", 501)} {
+		require.ErrorIs(t, svc.AdminRejectBrand(context.Background(), 1, reason), ErrAgentRejectReasonInvalid)
+	}
+	require.NoError(t, svc.AdminRejectBrand(context.Background(), 1, " 站名冒充主站 "))
+	require.Equal(t, []string{"站名冒充主站"}, repo.rejected)
 }
 
 func TestAgentSiteResolver_CachesAndSurvivesFailures(t *testing.T) {
@@ -121,24 +163,39 @@ func TestSettingService_AgentDomainShowsAgentBrand(t *testing.T) {
 		SettingKeyHomeContent:     "<h1>Main home</h1>",
 		SettingKeyAPIBaseURL:      "https://main.example.com",
 		SettingKeyCustomEndpoints: `[{"name":"backup","endpoint":"https://backup.main.example.com"}]`,
+		SettingKeyContactInfo:     "main wechat",
+		SettingKeyDocURL:          "https://docs.main.example.com",
+		SettingKeyCustomMenuItems: `[{"id":"a","label":"Main shop","url":"https://shop.main.example.com","visibility":"user"}]`,
+
+		SettingKeyPurchaseSubscriptionEnabled: "true",
+		SettingKeyPurchaseSubscriptionURL:     "https://buy.main.example.com",
+		SettingKeyBalanceLowNotifyRechargeURL: "https://main.example.com/pay",
 	}}
 	settings := NewSettingService(settingRepo, &config.Config{})
 	NewAgentService(&agentBrandRepoStub{sites: map[string]AgentSite{
-		"shop.example.com":  {AgentID: 7, SiteName: "代理站", SiteLogo: "data:image/png;base64,c2hvcA=="},
+		"shop.example.com":  {AgentID: 7, SiteName: "代理站", SiteLogo: "data:image/png;base64,c2hvcA==", ContactInfo: "agent wechat", DocURL: "https://docs.shop.example.com"},
+		"bare.example.com":  {AgentID: 9, SiteName: "只有站名"},
 		"plain.example.com": {AgentID: 8},
 	}}, nil, settings)
 
-	type view struct{ name, logo, subtitle, home, api, endpoints string }
+	type view struct{ name, logo, subtitle, home, api, endpoints, contact, doc, menu, buy, recharge string }
 	mainLogo := settingRepo.values[SettingKeySiteLogo]
+	mainMenu := settingRepo.values[SettingKeyCustomMenuItems]
 	for host, want := range map[string]view{
-		"main.example.com":  {"Main Site", mainLogo, "Main subtitle", "<h1>Main home</h1>", "https://main.example.com", settingRepo.values[SettingKeyCustomEndpoints]},
-		"plain.example.com": {"Main Site", mainLogo, "Main subtitle", "<h1>Main home</h1>", "", ""},
-		"shop.example.com":  {"代理站", "data:image/png;base64,c2hvcA==", "", "", "", ""},
+		"main.example.com": {"Main Site", mainLogo, "Main subtitle", "<h1>Main home</h1>", "https://main.example.com", settingRepo.values[SettingKeyCustomEndpoints],
+			"main wechat", "https://docs.main.example.com", mainMenu, "https://buy.main.example.com", "https://main.example.com/pay"},
+		"plain.example.com": {"Main Site", mainLogo, "Main subtitle", "<h1>Main home</h1>", "", "",
+			"main wechat", "https://docs.main.example.com", mainMenu, "https://buy.main.example.com", "https://main.example.com/pay"},
+		"shop.example.com": {name: "代理站", logo: "data:image/png;base64,c2hvcA==", contact: "agent wechat", doc: "https://docs.shop.example.com"},
+		"bare.example.com": {name: "只有站名"},
 	} {
 		public, err := settings.GetPublicSettings(ctx)
 		require.NoError(t, err)
 		settings.ApplyHostSettings(ctx, host, public)
-		require.Equal(t, want, view{public.SiteName, public.SiteLogo, public.SiteSubtitle, public.HomeContent, public.APIBaseURL, public.CustomEndpoints}, host)
+		require.Equal(t, want, view{public.SiteName, public.SiteLogo, public.SiteSubtitle, public.HomeContent, public.APIBaseURL, public.CustomEndpoints,
+			public.ContactInfo, public.DocURL, public.CustomMenuItems, public.PurchaseSubscriptionURL, public.BalanceLowNotifyRechargeURL}, host)
+		require.Equal(t, want.buy != "", public.PurchaseSubscriptionEnabled, host)
+		require.Equal(t, want.buy == "", settings.IsBrandedHost(ctx, host), host)
 
 		injected, err := settings.GetHostSettingsForInjection(ctx, host)
 		require.NoError(t, err)
@@ -148,7 +205,12 @@ func TestSettingService_AgentDomainShowsAgentBrand(t *testing.T) {
 		}
 		payload, err := json.Marshal(injected)
 		require.NoError(t, err)
-		require.NotContains(t, string(payload), "main.example.com", "页面源码里也不能带主站地址")
+		require.NotContains(t, string(payload), `"api_base_url":"https`, "页面源码里也不能带主站接口地址")
+		require.NotContains(t, string(payload), "backup.main.example.com")
+		if want.name != "Main Site" {
+			require.NotContains(t, string(payload), "main.example.com", "有品牌的代理站源码里不能有任何主站链接")
+			require.NotContains(t, string(payload), "main wechat")
+		}
 		require.Equal(t, want.name, injected.(*PublicSettingsInjectionPayload).SiteName, host)
 	}
 }

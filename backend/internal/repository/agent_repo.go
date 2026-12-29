@@ -49,6 +49,30 @@ const (
        COALESCE(SUM(l.amount) FILTER (WHERE ` + agentFrozenSQL + `), 0)::double precision,
        COALESCE(-SUM(l.amount) FILTER (WHERE l.kind IN ('payout_balance', 'payout_offline')), 0)::double precision`
 
+	// agentSiteColumns 依赖别名 a = agents、b = agent_brands，由 scanAgentSite 读取。
+	agentSiteColumns = `a.user_id, a.domain, COALESCE(b.site_name, ''), COALESCE(b.site_logo, ''),
+       COALESCE(b.contact_info, ''), COALESCE(b.doc_url, '')`
+
+	agentBrandColumns = `site_name, site_logo, contact_info, doc_url, announcement_title, announcement_content`
+
+	// agentBrandUpsertSQL 覆盖已生效的品牌（b = agent_brands）。
+	// 公告内容真的变了才换版本，否则只改 Logo 也会让客户再看到一次弹窗。
+	agentBrandUpsertSQL = `
+ON CONFLICT (agent_id) DO UPDATE
+SET site_name = EXCLUDED.site_name,
+    site_logo = EXCLUDED.site_logo,
+    contact_info = EXCLUDED.contact_info,
+    doc_url = EXCLUDED.doc_url,
+    announcement_title = EXCLUDED.announcement_title,
+    announcement_content = EXCLUDED.announcement_content,
+    announcement_version = CASE WHEN (b.announcement_title, b.announcement_content)
+                                     = (EXCLUDED.announcement_title, EXCLUDED.announcement_content)
+                                THEN b.announcement_version ELSE b.announcement_version + 1 END,
+    announcement_at = CASE WHEN (b.announcement_title, b.announcement_content)
+                                = (EXCLUDED.announcement_title, EXCLUDED.announcement_content)
+                           THEN b.announcement_at ELSE NOW() END,
+    updated_at = NOW()`
+
 	// agentSalesSQL 把按量用量和套餐订单合成一份销售明细，所有统计都从这里汇总。
 	// 套餐不加价，销售额就是主站售价；它的真实成本随用量产生，记在用量那一侧。
 	agentSalesSQL = `(
@@ -529,30 +553,46 @@ WHERE user_id = $1 AND pending_domain = $2`, service.ErrAgentDomainNotPending, u
 }
 
 func (r *agentRepository) ListSites(ctx context.Context) (map[string]service.AgentSite, error) {
-	sites := make(map[string]service.AgentSite)
-	_, err := queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent sites", `
-SELECT a.domain, a.user_id, COALESCE(b.site_name, ''), COALESCE(b.site_logo, '')
+	sites, err := queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent sites", `
+SELECT `+agentSiteColumns+`
 FROM agents a
 LEFT JOIN agent_brands b ON b.agent_id = a.user_id AND a.status = 'active'
-WHERE a.domain IS NOT NULL`, nil, func(rows *sql.Rows) (struct{}, error) {
-		var domain string
-		var site service.AgentSite
-		err := rows.Scan(&domain, &site.AgentID, &site.SiteName, &site.SiteLogo)
-		sites[domain] = site
-		return struct{}{}, err
-	})
+WHERE a.domain IS NOT NULL`, nil, scanAgentSite)
 	if err != nil {
 		return nil, err
 	}
-	return sites, nil
+	byDomain := make(map[string]service.AgentSite, len(sites))
+	for _, site := range sites {
+		byDomain[site.Domain] = site
+	}
+	return byDomain, nil
+}
+
+func (r *agentRepository) CustomerSite(ctx context.Context, customerID int64) (*service.AgentSite, error) {
+	// 开通代理之前就注册的客户只认识主站；管理员的邮件里不能出现代理控制的域名
+	sites, err := queryAgentRows(ctx, clientFromContext(ctx, r.client), "customer site", `
+SELECT `+agentSiteColumns+`
+FROM user_affiliates ua
+JOIN users u ON u.id = ua.user_id AND u.role <> 'admin'
+JOIN agents a ON a.user_id = ua.inviter_id AND a.status = 'active' AND a.domain IS NOT NULL
+             AND u.created_at >= a.created_at
+LEFT JOIN agent_brands b ON b.agent_id = a.user_id
+WHERE ua.user_id = $1`, []any{customerID}, scanAgentSite)
+	if err != nil || len(sites) == 0 {
+		return nil, err
+	}
+	return &sites[0], nil
+}
+
+func scanAgentSite(rows *sql.Rows) (site service.AgentSite, err error) {
+	err = rows.Scan(&site.AgentID, &site.Domain, &site.SiteName, &site.SiteLogo, &site.ContactInfo, &site.DocURL)
+	return site, err
 }
 
 func (r *agentRepository) Brand(ctx context.Context, userID int64) (service.AgentBrand, error) {
 	var b service.AgentBrand
-	err := scanSingleRow(ctx, clientFromContext(ctx, r.client), `
-SELECT site_name, site_logo, announcement_title, announcement_content
-FROM agent_brands WHERE agent_id = $1`, []any{userID},
-		&b.SiteName, &b.SiteLogo, &b.AnnouncementTitle, &b.AnnouncementContent)
+	err := scanSingleRow(ctx, clientFromContext(ctx, r.client),
+		"SELECT "+agentBrandColumns+" FROM agent_brands WHERE agent_id = $1", []any{userID}, agentBrandFields(&b)...)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return b, fmt.Errorf("get agent brand: %w", err)
 	}
@@ -560,27 +600,94 @@ FROM agent_brands WHERE agent_id = $1`, []any{userID},
 }
 
 func (r *agentRepository) SetBrand(ctx context.Context, userID int64, brand service.AgentBrand) error {
-	// 公告内容真的变了才换版本，否则只改 Logo 也会让客户再看到一次弹窗
 	_, err := clientFromContext(ctx, r.client).ExecContext(ctx, `
-INSERT INTO agent_brands AS b (agent_id, site_name, site_logo, announcement_title, announcement_content,
-                               announcement_version, announcement_at)
-VALUES ($1, $2, $3, $4, $5, 1, NOW())
-ON CONFLICT (agent_id) DO UPDATE
-SET site_name = EXCLUDED.site_name,
-    site_logo = EXCLUDED.site_logo,
-    announcement_title = EXCLUDED.announcement_title,
-    announcement_content = EXCLUDED.announcement_content,
-    announcement_version = CASE WHEN (b.announcement_title, b.announcement_content)
-                                     = (EXCLUDED.announcement_title, EXCLUDED.announcement_content)
-                                THEN b.announcement_version ELSE b.announcement_version + 1 END,
-    announcement_at = CASE WHEN (b.announcement_title, b.announcement_content)
-                                = (EXCLUDED.announcement_title, EXCLUDED.announcement_content)
-                           THEN b.announcement_at ELSE NOW() END,
-    updated_at = NOW()`, userID, brand.SiteName, brand.SiteLogo, brand.AnnouncementTitle, brand.AnnouncementContent)
+WITH dropped AS (DELETE FROM agent_brand_submissions WHERE agent_id = $1)
+INSERT INTO agent_brands AS b (agent_id, `+agentBrandColumns+`, announcement_version, announcement_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 1, NOW())`+agentBrandUpsertSQL, agentBrandArgs(userID, brand)...)
 	if err != nil {
 		return fmt.Errorf("save agent brand: %w", err)
 	}
 	return nil
+}
+
+func (r *agentRepository) BrandSubmission(ctx context.Context, userID int64) (*service.AgentBrandSubmission, error) {
+	var s service.AgentBrandSubmission
+	err := scanSingleRow(ctx, clientFromContext(ctx, r.client),
+		"SELECT id, status, reject_reason, submitted_at, "+agentBrandColumns+" FROM agent_brand_submissions WHERE agent_id = $1",
+		[]any{userID}, append([]any{&s.ID, &s.Status, &s.RejectReason, &s.SubmittedAt}, agentBrandFields(&s.Brand)...)...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get agent brand submission: %w", err)
+	}
+	return &s, nil
+}
+
+func (r *agentRepository) SubmitBrand(ctx context.Context, userID int64, brand service.AgentBrand) error {
+	_, err := clientFromContext(ctx, r.client).ExecContext(ctx, `
+INSERT INTO agent_brand_submissions (agent_id, `+agentBrandColumns+`)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (agent_id) DO UPDATE
+SET id = EXCLUDED.id,
+    site_name = EXCLUDED.site_name,
+    site_logo = EXCLUDED.site_logo,
+    contact_info = EXCLUDED.contact_info,
+    doc_url = EXCLUDED.doc_url,
+    announcement_title = EXCLUDED.announcement_title,
+    announcement_content = EXCLUDED.announcement_content,
+    status = EXCLUDED.status,
+    reject_reason = EXCLUDED.reject_reason,
+    submitted_at = EXCLUDED.submitted_at`, agentBrandArgs(userID, brand)...)
+	if err != nil {
+		return fmt.Errorf("submit agent brand: %w", err)
+	}
+	return nil
+}
+
+func (r *agentRepository) ListBrandReviews(ctx context.Context) ([]service.AgentBrandReview, error) {
+	return queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent brand reviews", `
+SELECT s.id, s.status, s.submitted_at, s.agent_id, COALESCE(u.email, ''), COALESCE(a.domain, ''),
+       s.site_name, s.site_logo, s.contact_info, s.doc_url, s.announcement_title, s.announcement_content,
+       COALESCE(b.site_name, ''), COALESCE(b.site_logo, ''), COALESCE(b.contact_info, ''), COALESCE(b.doc_url, ''),
+       COALESCE(b.announcement_title, ''), COALESCE(b.announcement_content, '')
+FROM agent_brand_submissions s
+JOIN agents a ON a.user_id = s.agent_id
+LEFT JOIN users u ON u.id = s.agent_id
+LEFT JOIN agent_brands b ON b.agent_id = s.agent_id
+WHERE s.status = 'pending'
+ORDER BY s.submitted_at, s.id`, nil, func(rows *sql.Rows) (service.AgentBrandReview, error) {
+		var v service.AgentBrandReview
+		dest := []any{&v.ID, &v.Status, &v.SubmittedAt, &v.AgentID, &v.Email, &v.Domain}
+		dest = append(dest, agentBrandFields(&v.Brand)...)
+		return v, rows.Scan(append(dest, agentBrandFields(&v.Live)...)...)
+	})
+}
+
+func (r *agentRepository) ApproveBrand(ctx context.Context, submissionID int64) error {
+	return r.updateAgent(ctx, `
+WITH approved AS (
+    DELETE FROM agent_brand_submissions WHERE id = $1 AND status = 'pending'
+    RETURNING agent_id, `+agentBrandColumns+`
+)
+INSERT INTO agent_brands AS b (agent_id, `+agentBrandColumns+`, announcement_version, announcement_at)
+SELECT agent_id, `+agentBrandColumns+`, 1, NOW() FROM approved`+agentBrandUpsertSQL,
+		service.ErrAgentBrandReviewStale, submissionID)
+}
+
+func (r *agentRepository) RejectBrand(ctx context.Context, submissionID int64, reason string) error {
+	return r.updateAgent(ctx, `
+UPDATE agent_brand_submissions SET status = 'rejected', reject_reason = $2
+WHERE id = $1 AND status = 'pending'`, service.ErrAgentBrandReviewStale, submissionID, reason)
+}
+
+// agentBrandFields 和 agentBrandArgs 的顺序与 agentBrandColumns 一致。
+func agentBrandFields(b *service.AgentBrand) []any {
+	return []any{&b.SiteName, &b.SiteLogo, &b.ContactInfo, &b.DocURL, &b.AnnouncementTitle, &b.AnnouncementContent}
+}
+
+func agentBrandArgs(agentID int64, b service.AgentBrand) []any {
+	return []any{agentID, b.SiteName, b.SiteLogo, b.ContactInfo, b.DocURL, b.AnnouncementTitle, b.AnnouncementContent}
 }
 
 func (r *agentRepository) SiteAnnouncement(ctx context.Context, agentID, userID int64) (*service.UserAnnouncement, error) {

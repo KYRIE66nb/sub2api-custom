@@ -361,6 +361,18 @@ func (s *AffiliateService) IsInvitedByAgent(ctx context.Context, userID int64) (
 	return s.agentRepo.IsInvitedByAgent(ctx, userID)
 }
 
+// customerPaymentName 返回客户付款时显示的代理站名，空字符串表示用主站的。
+func (s *AffiliateService) customerPaymentName(ctx context.Context, userID int64) (string, error) {
+	if s == nil || s.agentRepo == nil {
+		return "", nil
+	}
+	site, err := s.agentRepo.CustomerSite(ctx, userID)
+	if err != nil || site == nil {
+		return "", err
+	}
+	return site.paymentName(), nil
+}
+
 type signupDomainContextKey struct{}
 
 // WithSignupDomain 记录注册请求访问的域名，供 BindInviterOnSignup 判断客户归属。

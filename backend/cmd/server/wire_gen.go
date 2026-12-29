@@ -283,7 +283,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	batchImageQueue := repository.NewBatchImageQueue(redisClient, configConfig)
 	batchImageModelPricingResolver := service.ProvideBatchImageModelPricingResolver(modelPricingResolver)
 	batchImagePublicService := service.NewBatchImagePublicService(batchImageRepository, accountRepository, groupRepository, userGroupRateRepository, batchImageQueue, batchImageModelPricingResolver, usageBillingRepository, apiKeyAuthCacheInvalidator, configConfig)
-	agentService := service.ProvideAgentService(agentRepository, affiliateService, settingService, gatewayService, openAIGatewayService, batchImagePublicService, apiKeyService)
+	agentService := service.ProvideAgentService(agentRepository, affiliateService, settingService, gatewayService, openAIGatewayService, batchImagePublicService, apiKeyService, emailService)
 	agentHandler := admin.NewAgentHandler(agentService)
 	complianceHandler := admin.NewComplianceHandler(settingService)
 	auditLogRepository := repository.NewAuditLogRepository(db)

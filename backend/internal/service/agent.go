@@ -43,9 +43,13 @@ var (
 	ErrAgentDomainTargetInvalid   = infraerrors.BadRequest("AGENT_DOMAIN_TARGET_INVALID", "the DNS target must be an IP address or a domain name")
 	ErrAgentDNSUnavailable        = infraerrors.ServiceUnavailable("AGENT_DNS_UNAVAILABLE", "DNS lookup failed, please try again later")
 	ErrAgentSiteNameInvalid       = infraerrors.BadRequest("AGENT_SITE_NAME_INVALID", "site name must be at most 50 characters")
-	ErrAgentSiteNameRequired      = infraerrors.BadRequest("AGENT_SITE_NAME_REQUIRED", "a site name is required to use your own logo or announcement")
+	ErrAgentSiteNameRequired      = infraerrors.BadRequest("AGENT_SITE_NAME_REQUIRED", "a site name is required to use your own branding")
 	ErrAgentSiteLogoInvalid       = infraerrors.BadRequest("AGENT_SITE_LOGO_INVALID", "logo must be a PNG, JPG, GIF, WebP, SVG or ICO image of at most 100 KB")
 	ErrAgentAnnouncementInvalid   = infraerrors.BadRequest("AGENT_ANNOUNCEMENT_INVALID", "announcement needs a title of at most 100 characters and a body of at most 5000 characters")
+	ErrAgentContactInfoInvalid    = infraerrors.BadRequest("AGENT_CONTACT_INFO_INVALID", "contact info must be a single line of at most 200 characters")
+	ErrAgentDocURLInvalid         = infraerrors.BadRequest("AGENT_DOC_URL_INVALID", "the documentation link must be an http(s) URL of at most 500 characters")
+	ErrAgentBrandReviewStale      = infraerrors.Conflict("AGENT_BRAND_REVIEW_STALE", "this submission has been changed or already reviewed")
+	ErrAgentRejectReasonInvalid   = infraerrors.BadRequest("AGENT_REJECT_REASON_INVALID", "a reason of at most 500 characters is required")
 	ErrAgentGroupInvalid          = infraerrors.BadRequest("AGENT_GROUP_INVALID", "group does not exist or does not support this setting")
 	ErrAgentFreezeDaysInvalid     = infraerrors.BadRequest("AGENT_FREEZE_DAYS_INVALID", "freeze days must be between 0 and 365")
 	ErrAgentLedgerKindInvalid     = infraerrors.BadRequest("AGENT_LEDGER_KIND_INVALID", "invalid ledger entry kind")
@@ -230,9 +234,18 @@ type AgentRepository interface {
 	// ActivateDomain 让通过验证的待绑定域名生效；待绑定域名已经不是 domain 时返回 ErrAgentDomainNotPending。
 	ActivateDomain(ctx context.Context, userID int64, domain string) error
 
-	// Brand 在代理还没设置过品牌时返回零值。
+	// Brand 返回已生效的品牌，代理还没有时返回零值。
 	Brand(ctx context.Context, userID int64) (AgentBrand, error)
+	// SetBrand 让品牌立即生效，并丢弃还没审核的提交。
 	SetBrand(ctx context.Context, userID int64, brand AgentBrand) error
+	// BrandSubmission 返回待审核或被驳回的提交，没有时返回 nil。
+	BrandSubmission(ctx context.Context, userID int64) (*AgentBrandSubmission, error)
+	// SubmitBrand 提交审核，覆盖上一份提交并换新编号。
+	SubmitBrand(ctx context.Context, userID int64, brand AgentBrand) error
+	ListBrandReviews(ctx context.Context) ([]AgentBrandReview, error)
+	// ApproveBrand 和 RejectBrand 在提交已被替换或处理过时返回 ErrAgentBrandReviewStale。
+	ApproveBrand(ctx context.Context, submissionID int64) error
+	RejectBrand(ctx context.Context, submissionID int64, reason string) error
 	// SiteAnnouncement 返回代理当前的公告和 userID 的已读状态，没有公告时返回 nil。
 	SiteAnnouncement(ctx context.Context, agentID, userID int64) (*UserAnnouncement, error)
 	// MarkSiteAnnouncementRead 在公告已经换成新版本时返回 ErrAnnouncementNotFound。

@@ -619,15 +619,20 @@ func TestAgentBrand_SitesAndAnnouncementReads(t *testing.T) {
 	brand, err := f.repo.Brand(f.ctx, f.agentID)
 	require.NoError(t, err)
 	require.Zero(t, brand)
-	require.Equal(t, service.AgentSite{AgentID: f.agentID}, site(domain))
+	require.Equal(t, service.AgentSite{AgentID: f.agentID, Domain: domain}, site(domain))
 
-	want := service.AgentBrand{SiteName: "代理站", SiteLogo: "data:image/png;base64,AA==", AnnouncementTitle: "标题", AnnouncementContent: "内容"}
+	want := service.AgentBrand{
+		SiteName: "代理站", SiteLogo: "data:image/png;base64,AA==", ContactInfo: "微信 abc", DocURL: "https://docs.example.com",
+		AnnouncementTitle: "标题", AnnouncementContent: "内容",
+	}
 	require.NoError(t, f.repo.SetBrand(f.ctx, f.agentID, want))
 	brand, err = f.repo.Brand(f.ctx, f.agentID)
 	require.NoError(t, err)
 	require.Equal(t, want, brand)
-	require.Equal(t, service.AgentSite{AgentID: f.agentID, SiteName: want.SiteName, SiteLogo: want.SiteLogo}, site(domain))
-	require.Equal(t, service.AgentSite{AgentID: other}, site(otherDomain))
+	require.Equal(t, service.AgentSite{
+		AgentID: f.agentID, Domain: domain, SiteName: want.SiteName, SiteLogo: want.SiteLogo, ContactInfo: want.ContactInfo, DocURL: want.DocURL,
+	}, site(domain))
+	require.Equal(t, service.AgentSite{AgentID: other, Domain: otherDomain}, site(otherDomain))
 
 	alice, bob := f.newUser(), f.newUser()
 	announcement := func(userID int64) *service.UserAnnouncement {
@@ -660,9 +665,118 @@ func TestAgentBrand_SitesAndAnnouncementReads(t *testing.T) {
 		"页面上还开着旧公告时点已读，不能把新公告也标成已读")
 
 	require.NoError(t, f.repo.Update(f.ctx, f.agentID, agentStatusUpdate(service.AgentStatusDisabled)))
-	require.Equal(t, service.AgentSite{AgentID: f.agentID}, site(domain), "停用后恢复主站品牌")
+	require.Equal(t, service.AgentSite{AgentID: f.agentID, Domain: domain}, site(domain), "停用后恢复主站品牌")
 	require.NoError(t, f.repo.SetBrand(f.ctx, f.agentID, service.AgentBrand{}))
 	require.Nil(t, announcement(alice))
+}
+
+func TestAgentBrand_Review(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	submission := func() *service.AgentBrandSubmission {
+		s, err := f.repo.BrandSubmission(f.ctx, f.agentID)
+		require.NoError(t, err)
+		return s
+	}
+	live := func() service.AgentBrand {
+		b, err := f.repo.Brand(f.ctx, f.agentID)
+		require.NoError(t, err)
+		return b
+	}
+	review := func() *service.AgentBrandReview {
+		reviews, err := f.repo.ListBrandReviews(f.ctx)
+		require.NoError(t, err)
+		for i := range reviews {
+			if reviews[i].AgentID == f.agentID {
+				return &reviews[i]
+			}
+		}
+		return nil
+	}
+	v1 := service.AgentBrand{
+		SiteName: "第一版", SiteLogo: "data:image/png;base64,AA==", ContactInfo: "微信 abc", DocURL: "https://docs.example.com",
+		AnnouncementTitle: "标题", AnnouncementContent: "内容",
+	}
+	require.Nil(t, submission())
+	require.Nil(t, review())
+
+	require.NoError(t, f.repo.SubmitBrand(f.ctx, f.agentID, v1))
+	first := submission()
+	require.Equal(t, service.AgentBrandPending, first.Status)
+	require.Equal(t, v1, first.Brand)
+	require.Zero(t, live(), "没审核不能生效")
+
+	v2 := v1
+	v2.SiteName, v2.ContactInfo = "第二版", "微信 xyz"
+	require.NoError(t, f.repo.SubmitBrand(f.ctx, f.agentID, v2))
+	second := submission()
+	require.NotEqual(t, first.ID, second.ID)
+	require.ErrorIs(t, f.repo.ApproveBrand(f.ctx, first.ID), service.ErrAgentBrandReviewStale, "代理改过内容后，不能批准管理员没看过的版本")
+	require.ErrorIs(t, f.repo.RejectBrand(f.ctx, first.ID, "x"), service.ErrAgentBrandReviewStale)
+	require.Zero(t, live())
+
+	require.Equal(t, v2, review().Brand)
+	require.Zero(t, review().Live)
+	require.NotEmpty(t, review().Email)
+	require.NoError(t, f.repo.ApproveBrand(f.ctx, second.ID))
+	require.Equal(t, v2, live())
+	require.Nil(t, submission())
+	require.Nil(t, review())
+	require.ErrorIs(t, f.repo.ApproveBrand(f.ctx, second.ID), service.ErrAgentBrandReviewStale, "重复点批准")
+
+	customer := f.newUser()
+	announcement, err := f.repo.SiteAnnouncement(f.ctx, f.agentID, customer)
+	require.NoError(t, err)
+	require.NoError(t, f.repo.MarkSiteAnnouncementRead(f.ctx, f.agentID, customer, announcement.Announcement.ID))
+
+	require.NoError(t, f.repo.SubmitBrand(f.ctx, f.agentID, v1))
+	third := submission()
+	require.Equal(t, v2, review().Live, "审核时能对照已生效的内容")
+	require.NoError(t, f.repo.RejectBrand(f.ctx, third.ID, "站名冒充主站"))
+	require.Nil(t, review(), "驳回后不再待审核")
+	require.Equal(t, service.AgentBrandRejected, submission().Status)
+	require.Equal(t, "站名冒充主站", submission().RejectReason)
+	require.Equal(t, v1, submission().Brand, "代理要能看到被驳回的内容接着改")
+	require.Equal(t, v2, live())
+	require.ErrorIs(t, f.repo.ApproveBrand(f.ctx, third.ID), service.ErrAgentBrandReviewStale)
+
+	require.NoError(t, f.repo.SubmitBrand(f.ctx, f.agentID, v1))
+	require.Equal(t, service.AgentBrandPending, submission().Status, "重新提交后清掉驳回状态")
+	require.Empty(t, submission().RejectReason)
+	require.NoError(t, f.repo.ApproveBrand(f.ctx, submission().ID))
+	announcement, err = f.repo.SiteAnnouncement(f.ctx, f.agentID, customer)
+	require.NoError(t, err)
+	require.NotNil(t, announcement.ReadAt, "公告没变，批准后不该让客户再看一次")
+
+	require.NoError(t, f.repo.SubmitBrand(f.ctx, f.agentID, v2))
+	require.NoError(t, f.repo.SetBrand(f.ctx, f.agentID, service.AgentBrand{}))
+	require.Zero(t, live())
+	require.Nil(t, submission(), "清空品牌时撤回待审核的提交")
+}
+
+func TestAgentCustomerSite(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	site := func(userID int64) *service.AgentSite {
+		s, err := f.repo.CustomerSite(f.ctx, userID)
+		require.NoError(t, err)
+		return s
+	}
+	customer, early, admin := f.newCustomer(f.agentID), f.newCustomer(f.agentID), f.newCustomer(f.agentID)
+	f.exec("UPDATE users SET created_at = $2 WHERE id = $1", early, f.start.Add(-time.Hour))
+	f.exec("UPDATE users SET role = 'admin' WHERE id = $1", admin)
+	brand := service.AgentBrand{SiteName: "代理站", ContactInfo: "微信 abc"}
+	require.NoError(t, f.repo.SetBrand(f.ctx, f.agentID, brand))
+	require.Nil(t, site(customer), "代理没绑域名，客户用的就是主站")
+
+	domain := f.unique("shop") + ".example.com"
+	require.NoError(t, f.repo.Update(f.ctx, f.agentID, service.AgentUpdateInput{Domain: &domain}))
+	require.Equal(t, &service.AgentSite{AgentID: f.agentID, Domain: domain, SiteName: "代理站", ContactInfo: "微信 abc"}, site(customer))
+	require.Nil(t, site(early), "开通代理之前注册的客户只认识主站")
+	require.Nil(t, site(admin), "管理员的重置密码链接不能指向代理控制的域名")
+	require.Nil(t, site(f.agentID), "代理不是自己的客户")
+	require.Nil(t, site(f.newUser()))
+
+	require.NoError(t, f.repo.Update(f.ctx, f.agentID, agentStatusUpdate(service.AgentStatusDisabled)))
+	require.Nil(t, site(customer), "停用后恢复主站")
 }
 
 // 三条写入路径各有一份列清单，漏掉任何一处，账本都会把代理加价当成主站收入。

@@ -1,15 +1,13 @@
 package admin
 
 import (
-	"strconv"
-
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
 
-// AgentHandler 是管理后台的二级代理管理：开通停用、进货折扣、净利、结算登记。
+// AgentHandler 是管理后台的二级代理管理：开通停用、进货折扣、净利、结算登记、品牌审核。
 type AgentHandler struct {
 	agentService *service.AgentService
 }
@@ -177,6 +175,51 @@ func (h *AgentHandler) SetDomainTarget(c *gin.Context) {
 	h.GetDomainTarget(c)
 }
 
+type rejectAgentBrandRequest struct {
+	Reason string `json:"reason"`
+}
+
+// ListBrandReviews GET /api/v1/admin/agents/brand-reviews
+func (h *AgentHandler) ListBrandReviews(c *gin.Context) {
+	reviews, err := h.agentService.AdminListBrandReviews(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, reviews)
+}
+
+// ApproveBrand POST /api/v1/admin/agents/brand-reviews/:id/approve
+func (h *AgentHandler) ApproveBrand(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	h.respondBrandReview(c, id, h.agentService.AdminApproveBrand(c.Request.Context(), id))
+}
+
+// RejectBrand POST /api/v1/admin/agents/brand-reviews/:id/reject
+func (h *AgentHandler) RejectBrand(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req rejectAgentBrandRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	h.respondBrandReview(c, id, h.agentService.AdminRejectBrand(c.Request.Context(), id, req.Reason))
+}
+
+func (h *AgentHandler) respondBrandReview(c *gin.Context, id int64, err error) {
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"id": id})
+}
+
 func (h *AgentHandler) respond(c *gin.Context, userID int64, err error) {
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -186,10 +229,5 @@ func (h *AgentHandler) respond(c *gin.Context, userID int64, err error) {
 }
 
 func parseAgentUserID(c *gin.Context) (int64, bool) {
-	userID, err := strconv.ParseInt(c.Param("user_id"), 10, 64)
-	if err != nil || userID <= 0 {
-		response.BadRequest(c, "Invalid user_id")
-		return 0, false
-	}
-	return userID, true
+	return parsePositiveIDParam(c, "user_id")
 }

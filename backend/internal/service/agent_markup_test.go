@@ -248,11 +248,14 @@ func (r *agentPriceRateRepoStub) GetByUserID(context.Context, int64) (map[int64]
 	return r.rates, nil
 }
 
-// 漏接任何一处都不会报错，只会让客户悄悄按主站价扣费，所以要专门检查。
-func TestProvideAgentService_ConnectsMarkupToEveryChargingPath(t *testing.T) {
+// 漏接任何一处都不会报错，只会让客户悄悄按主站价扣费，或者收到主站品牌的邮件，所以要专门检查。
+func TestProvideAgentService_ConnectsMarkupAndBrand(t *testing.T) {
 	gateway, openAI, batch, keys := &GatewayService{}, &OpenAIGatewayService{}, &BatchImagePublicService{}, &APIKeyService{}
 	settings := NewSettingService(&paymentFulfillmentSettingRepoStub{}, &config.Config{})
-	require.NotNil(t, ProvideAgentService(&agentRepoStub{}, nil, settings, gateway, openAI, batch, keys))
+	email := &EmailService{}
+	require.NotNil(t, ProvideAgentService(&agentRepoStub{}, nil, settings, gateway, openAI, batch, keys, email))
+	require.NotNil(t, settings.agentSites)
+	require.Same(t, settings.agentSites, email.agentSites)
 	for _, resolver := range []*agentMarkupResolver{gateway.agentMarkups, openAI.agentMarkups, batch.agentMarkups, keys.agentMarkups} {
 		require.NotNil(t, resolver)
 	}

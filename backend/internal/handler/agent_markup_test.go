@@ -51,7 +51,7 @@ func (agentPricingRepoStub) ListSites(context.Context) (map[string]service.Agent
 func newAgentPricedKeys() *service.APIKeyService {
 	keys := &service.APIKeyService{}
 	service.ProvideAgentService(agentPricingRepoStub{}, nil, nil,
-		&service.GatewayService{}, &service.OpenAIGatewayService{}, &service.BatchImagePublicService{}, keys)
+		&service.GatewayService{}, &service.OpenAIGatewayService{}, &service.BatchImagePublicService{}, keys, &service.EmailService{})
 	return keys
 }
 

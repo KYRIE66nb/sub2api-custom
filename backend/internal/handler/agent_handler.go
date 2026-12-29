@@ -194,7 +194,8 @@ func (h *AgentHandler) SetBrand(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"message": "ok"})
+	// 直接返回最新状态，前端才知道是已生效还是待审核
+	h.GetBrand(c)
 }
 
 // AllowCertificate GET /api/v1/agent-domains/check?domain=
