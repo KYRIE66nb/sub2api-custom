@@ -1207,12 +1207,11 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 		}
 	}
 
-	// 过滤出用户有权限的分组
-	markups := s.AgentMarkups(ctx, userID)
+	// 多分组路由和后台共用此目录，保留主站价格，客户倍率由用户侧接口叠加。
 	availableGroups := make([]Group, 0)
 	for _, group := range allGroups {
 		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
-			availableGroups = append(availableGroups, *markups.PriceGroup(&group))
+			availableGroups = append(availableGroups, group)
 		}
 	}
 

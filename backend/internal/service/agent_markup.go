@@ -33,6 +33,13 @@ func (m AgentMarkups) For(groupID int64, subscriptionType string) float64 {
 	return m.Default
 }
 
+func (m AgentMarkups) forGroup(group *Group) float64 {
+	if group == nil {
+		return m.For(0, "")
+	}
+	return m.For(group.ID, group.SubscriptionType)
+}
+
 // PriceGroup 返回按客户售价改写倍率的分组，让客户看到的价格和扣费一致，也不暴露主站原价。
 // 传入的分组可能来自共享缓存，所以改的是副本。
 func (m AgentMarkups) PriceGroup(g *Group) *Group {
@@ -78,6 +85,10 @@ func (r *agentMarkupResolver) ForCustomer(ctx context.Context, customerID int64)
 	if r == nil || customerID <= 0 {
 		return AgentMarkups{}
 	}
+	// 其他实例可能还缓存着企业转换前的个人倍率，优先信任本次鉴权身份。
+	if user, _ := ctx.Value(enterprisePricingKey{}).(*User); user.IsEnterprise() && user.ID == customerID {
+		return AgentMarkups{}
+	}
 	key := strconv.FormatInt(customerID, 10)
 	if cached, ok := r.cache.Get(key); ok {
 		if markups, ok := cached.(AgentMarkups); ok {
@@ -103,6 +114,12 @@ func (r *agentMarkupResolver) ForCustomer(ctx context.Context, customerID int64)
 	return markups
 }
 
+func (r *agentMarkupResolver) invalidateCustomer(customerID int64) {
+	if r != nil {
+		r.cache.Delete(strconv.FormatInt(customerID, 10))
+	}
+}
+
 // ForHost 按访问的域名找代理。Host 头由访客控制，所以不缓存，避免缓存被随意撑大。
 func (r *agentMarkupResolver) ForHost(ctx context.Context, host string) AgentMarkups {
 	domain := normalizeHost(host)
@@ -119,16 +136,12 @@ func (r *agentMarkupResolver) ForHost(ctx context.Context, host string) AgentMar
 
 // applyToUsage 在费用算定之后叠加倍率，扣费和用量日志一起改。
 // 放在这里而不是并进分组倍率，是因为分组倍率还参与选账号和利润控制，那些要按主站售价算。
-func (r *agentMarkupResolver) applyToUsage(ctx context.Context, group *Group, cost *CostBreakdown, usageLog *UsageLog) {
-	if r == nil || cost == nil || usageLog.BillingType != BillingTypeBalance {
+func (r *agentMarkupResolver) applyToUsage(ctx context.Context, user *User, group *Group, cost *CostBreakdown, usageLog *UsageLog) {
+	// 异步计费任务不会继承鉴权上下文，使用扣费时携带的用户快照判断企业身份。
+	if r == nil || cost == nil || usageLog.BillingType != BillingTypeBalance || user.IsEnterprise() {
 		return
 	}
-	var groupID int64
-	var subscriptionType string
-	if group != nil {
-		groupID, subscriptionType = group.ID, group.SubscriptionType
-	}
-	markup := r.ForCustomer(ctx, usageLog.UserID).For(groupID, subscriptionType)
+	markup := r.ForCustomer(ctx, usageLog.UserID).forGroup(group)
 	if markup == 1 {
 		return
 	}

@@ -245,20 +245,20 @@ func (s *FrontendServer) serveHostIndexHTML(c *gin.Context, nonce string) bool {
 	defer cancel()
 
 	settings, err := provider.GetHostSettingsForInjection(ctx, c.Request.Host)
-	if err != nil {
-		slog.Warn("[Agent] 读取代理域名的页面设置失败，改用主站页面", "host", c.Request.Host, "error", err)
+	if err == nil && settings == nil {
 		return false
 	}
-	if settings == nil {
-		return false
-	}
-	settingsJSON, err := json.Marshal(settings)
-	if err != nil {
-		slog.Warn("[Agent] 生成代理域名的页面设置失败，改用主站页面", "host", c.Request.Host, "error", err)
-		return false
-	}
-
+	// 已识别的代理站不能在设置读取失败时回落到主站 HTML 缓存。
 	applyHTMLNoCacheHeaders(c.Writer.Header())
+	var settingsJSON []byte
+	if err == nil {
+		settingsJSON, err = json.Marshal(settings)
+	}
+	if err != nil {
+		slog.Warn("[Agent] 代理域名的页面设置不可用", "host", c.Request.Host, "error", err)
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return true
+	}
 	c.Data(http.StatusOK, "text/html; charset=utf-8", replaceNoncePlaceholder(s.injectSettings(settingsJSON), nonce))
 	c.Abort()
 	return true

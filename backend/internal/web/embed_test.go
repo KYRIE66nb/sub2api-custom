@@ -557,17 +557,18 @@ func TestFrontendServer_AgentDomainGetsItsOwnPage(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodGet, "http://"+host+"/login", nil)
 		c.Set(middleware.CSPNonceKey, "nonce-1")
 		server.serveIndexHTML(c)
-		require.Equal(t, http.StatusOK, w.Code)
 		return w
 	}
 
 	// 主站页面有缓存，前后各访问一次，确认两边互不影响
 	for range 2 {
 		main := get("main.example.com")
+		require.Equal(t, http.StatusOK, main.Code)
 		require.Contains(t, main.Body.String(), "<title>Main - AI API Gateway</title>")
 		require.NotEmpty(t, main.Header().Get("ETag"))
 
 		shop := get("shop.example.com")
+		require.Equal(t, http.StatusOK, shop.Code)
 		body := shop.Body.String()
 		require.Contains(t, body, "<title>Shop &lt;/script&gt; - AI API Gateway</title>")
 		require.Contains(t, body, `<link rel="icon" href="data:image/png;base64,c2hvcA==" />`)
@@ -580,7 +581,11 @@ func TestFrontendServer_AgentDomainGetsItsOwnPage(t *testing.T) {
 	require.Equal(t, 1, provider.called, "主站页面仍然只渲染一次")
 
 	provider.hostErr = errors.New("db down")
-	require.Contains(t, get("shop.example.com").Body.String(), "<title>Main - AI API Gateway</title>")
+	unavailable := get("shop.example.com")
+	require.Equal(t, http.StatusServiceUnavailable, unavailable.Code)
+	assertNoStoreHTMLHeaders(t, unavailable.Header())
+	require.Empty(t, unavailable.Header().Get("ETag"))
+	require.NotContains(t, unavailable.Body.String(), "Main")
 }
 
 func TestFrontendServer_InvalidateCache(t *testing.T) {

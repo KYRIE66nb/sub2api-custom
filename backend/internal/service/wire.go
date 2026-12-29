@@ -903,12 +903,14 @@ func ProvideAgentService(
 	batchImageService *BatchImagePublicService,
 	apiKeyService *APIKeyService,
 	emailService *EmailService,
+	billingCacheService *BillingCacheService,
 ) *AgentService {
 	markups := newAgentMarkupResolver(repo)
 	gatewayService.agentMarkups = markups
 	openAIGatewayService.agentMarkups = markups
 	batchImageService.agentMarkups = markups
 	apiKeyService.agentMarkups = markups
+	billingCacheService.agentMarkups = markups
 	svc := NewAgentService(repo, affiliateService, settingService)
 	emailService.agentSites = svc.sites
 	return svc

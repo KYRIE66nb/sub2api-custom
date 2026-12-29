@@ -182,6 +182,10 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 			group.EnterpriseRateMultiplier = &rate
 		}
 	}
+	// 主站自定义 Markdown 可能包含主站品牌、价格及外链。
+	if rt.Description != "" && h.settingService.IsBrandedHost(c.Request.Context(), c.Request.Host) {
+		rt.Description = ""
+	}
 	response.Success(c, modelPlazaResponse{
 		Description: rt.Description,
 		Groups:      out,

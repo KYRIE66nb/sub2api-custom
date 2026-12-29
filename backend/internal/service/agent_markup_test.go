@@ -253,10 +253,176 @@ func TestProvideAgentService_ConnectsMarkupAndBrand(t *testing.T) {
 	gateway, openAI, batch, keys := &GatewayService{}, &OpenAIGatewayService{}, &BatchImagePublicService{}, &APIKeyService{}
 	settings := NewSettingService(&paymentFulfillmentSettingRepoStub{}, &config.Config{})
 	email := &EmailService{}
-	require.NotNil(t, ProvideAgentService(&agentRepoStub{}, nil, settings, gateway, openAI, batch, keys, email))
+	billing := &BillingCacheService{}
+	require.NotNil(t, ProvideAgentService(&agentRepoStub{}, nil, settings, gateway, openAI, batch, keys, email, billing))
 	require.NotNil(t, settings.agentSites)
 	require.Same(t, settings.agentSites, email.agentSites)
-	for _, resolver := range []*agentMarkupResolver{gateway.agentMarkups, openAI.agentMarkups, batch.agentMarkups, keys.agentMarkups} {
+	for _, resolver := range []*agentMarkupResolver{gateway.agentMarkups, openAI.agentMarkups, batch.agentMarkups, keys.agentMarkups, billing.agentMarkups} {
 		require.NotNil(t, resolver)
 	}
+}
+
+func TestAgentMarkup_InflightReservation(t *testing.T) {
+	ctx := context.Background()
+	gateway := newInflightEstimateGateway(t, nil)
+	gateway.agentMarkups = newMarkupResolverForTest()
+	openAI := &OpenAIGatewayService{cfg: gateway.cfg, resolver: gateway.resolver, billingService: gateway.billingService,
+		userGroupRateResolver: gateway.userGroupRateResolver, agentMarkups: gateway.agentMarkups}
+	groupID := markupGroupID
+	price := 0.5
+	group := &Group{ID: groupID, Platform: PlatformAnthropic, RateMultiplier: 2, ModelPricing: []ChannelModelPricing{{
+		Models: []string{"custom"}, BillingMode: BillingModePerRequest, PerRequestPrice: &price,
+	}}}
+	key := &APIKey{UserID: markupCustomerID, User: &User{ID: markupCustomerID}, GroupID: &groupID, Group: group}
+	for name, estimate := range map[string]func(context.Context, *APIKey, InflightEstimateRequest) (float64, bool){
+		"gateway": gateway.EstimateInflightReservation, "openai": openAI.EstimateInflightReservation,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				subscriptionType string
+				want             float64
+			}{{SubscriptionTypeStandard, 2}, {SubscriptionTypeSubscription, 1}} {
+				group.SubscriptionType = tc.subscriptionType
+				for _, req := range []InflightEstimateRequest{
+					{Model: "custom"},
+					{Kind: InflightEstimateVideo, Model: "grok-imagine-video", Units: 1, VideoPricingSnapshot: &GrokVideoPricingSnapshot{RateMultiplier: 2, UnitPrice: 0.5}},
+				} {
+					amount, priced := estimate(ctx, key, req)
+					require.True(t, priced)
+					require.InDelta(t, tc.want, amount, 1e-12)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentMarkup_QuoteAndChargeWithTemporaryRate(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2024, 1, 2, 2, 0, 0, 0, time.UTC)
+	start, end := at.Add(-time.Hour), at.Add(time.Hour)
+	for _, tc := range []struct {
+		subscriptionType string
+		wantRate         float64
+	}{{SubscriptionTypeStandard, 1}, {SubscriptionTypeSubscription, 0.5}} {
+		t.Run(tc.subscriptionType, func(t *testing.T) {
+			svc, logs := newGeminiCacheBillingGatewayForTest(t)
+			svc.agentMarkups = newMarkupResolverForTest()
+			groupID := markupGroupID
+			key := &APIKey{ID: 1, UserID: markupCustomerID, GroupID: &groupID, User: &User{ID: markupCustomerID}, Group: &Group{
+				ID: groupID, Platform: PlatformGemini, Hydrated: true, RateMultiplier: 0.8, SubscriptionType: tc.subscriptionType,
+				TemporaryRateEnabled: true, TemporaryRateMultiplier: 0.5, TemporaryRateStartsAt: &start, TemporaryRateEndsAt: &end,
+			}}
+			input := &RecordUsageInput{APIKey: key, User: key.User, Account: &Account{ID: 3, Platform: PlatformGemini}, PricingAt: at,
+				Result: &ForwardResult{RequestID: "agent-cache", Model: "gemini-3.8-flash", Usage: ClaudeUsage{InputTokens: 1000}, CacheStorageTokenHours: 20000}}
+			if key.Group.IsSubscriptionType() {
+				input.Subscription = &UserSubscription{ID: 5}
+			}
+			base, actual := svc.QuoteUsageCosts(ctx, input)
+			require.InDelta(t, 1000*0.00000075+20000*0.0000005, base, 1e-12)
+			require.InDelta(t, base*tc.wantRate, actual, 1e-12)
+			require.NoError(t, svc.RecordUsage(ctx, input))
+			require.InDelta(t, actual, logs.lastLog.ActualCost, 1e-12)
+			display := svc.agentMarkups.ForCustomer(ctx, markupCustomerID).PriceGroup(key.Group)
+			require.InDelta(t, display.BaseRateMultiplierAt(at), logs.lastLog.RateMultiplier, 1e-12)
+		})
+	}
+}
+
+func TestAgentMarkup_InflightUsesActiveTemporaryRate(t *testing.T) {
+	ctx, at := WithGatewayTokenRequestPricing(context.Background())
+	start, end := at.Add(-time.Hour), at.Add(time.Hour)
+	svc := newInflightEstimateGateway(t, nil)
+	svc.agentMarkups = newMarkupResolverForTest()
+	price := 0.5
+	groupID := markupGroupID
+	group := &Group{ID: groupID, RateMultiplier: 1, Platform: PlatformAnthropic,
+		TemporaryRateEnabled: true, TemporaryRateMultiplier: 1.5, TemporaryRateStartsAt: &start, TemporaryRateEndsAt: &end,
+		ModelPricing: []ChannelModelPricing{{Models: []string{"custom"}, BillingMode: BillingModePerRequest, PerRequestPrice: &price}}}
+	for _, tc := range []struct {
+		userID int64
+		want   float64
+	}{{markupCustomerID, 1.5}, {602, 0.5}} {
+		key := &APIKey{UserID: tc.userID, User: &User{ID: tc.userID}, GroupID: &groupID, Group: group}
+		amount, priced := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: "custom"})
+		require.True(t, priced)
+		require.InDelta(t, tc.want, amount, 1e-12)
+	}
+}
+
+func TestAgentMarkup_InflightFirstRequestChecksOnlyMarkedUpBalances(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		userID   int64
+		estimate float64
+		reject   bool
+	}{
+		{"余额只够主站价", markupCustomerID, 2, true},
+		{"余额刚好足够", markupCustomerID, 1.5, false},
+		{"按扣费精度比较余额", markupCustomerID, 1.5000000000000002, false},
+		{"普通客户保留首请求行为", 602, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := newMemInflightCache(1.5)
+			svc := newInflightSvc(t, cache, 60)
+			svc.agentMarkups = newMarkupResolverForTest()
+			res, err := svc.ReserveInflight(ctx, &User{ID: tc.userID}, &Group{ID: markupGroupID}, nil, tc.estimate)
+			defer res.HandlerDone()
+			if tc.reject {
+				require.ErrorIs(t, err, ErrInsufficientBalance)
+				require.Zero(t, cache.count())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, cache.count())
+		})
+	}
+}
+
+func TestAgentMarkup_EnterpriseConversionIgnoresCachedPersonalRate(t *testing.T) {
+	ctx := context.Background()
+	reader := &agentMarkupReaderStub{markups: map[int64]AgentMarkups{markupCustomerID: {Default: 2}}}
+	resolver := newAgentMarkupResolver(reader)
+	require.Equal(t, 2.0, resolver.ForCustomer(ctx, markupCustomerID).Default)
+	delete(reader.markups, markupCustomerID)
+	enterprise := &User{ID: markupCustomerID, AccountType: AccountTypeEnterprise}
+
+	// 其他实例还可能保留个人账户的倍率。鉴权和异步扣费都必须忽略它。
+	require.Zero(t, resolver.ForCustomer(WithEnterprisePricing(ctx, enterprise), markupCustomerID).Default)
+	cost := &CostBreakdown{ActualCost: 3}
+	log := &UsageLog{UserID: enterprise.ID, BillingType: BillingTypeBalance, RateMultiplier: 1, ActualCost: 3}
+	resolver.applyToUsage(ctx, enterprise, &Group{ID: markupGroupID}, cost, log)
+	require.Equal(t, 3.0, cost.ActualCost)
+	require.Nil(t, log.AgentMarkup)
+	require.Equal(t, 1, reader.calls)
+
+	resolver.invalidateCustomer(markupCustomerID)
+	require.Zero(t, resolver.ForCustomer(ctx, markupCustomerID).Default)
+	require.Equal(t, 2, reader.calls)
+}
+
+func TestAgentMarkup_AlphaSearchReservation(t *testing.T) {
+	ctx, at := WithGatewayTokenRequestPricing(context.Background())
+	start, end := at.Add(-time.Hour), at.Add(time.Hour)
+	svc := newInflightEstimateGateway(t, nil)
+	svc.agentMarkups = newMarkupResolverForTest()
+	gid := markupGroupID
+	price := 1.0
+	group := &Group{ID: gid, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier: 1, TemporaryRateEnabled: true, TemporaryRateMultiplier: 1.5, TemporaryRateStartsAt: &start, TemporaryRateEndsAt: &end,
+		WebSearchPricePerCall: &price}
+	key := &APIKey{UserID: markupCustomerID, User: &User{ID: markupCustomerID}, GroupID: &gid, Group: group}
+	req := InflightEstimateRequest{Model: "gpt-4o", Kind: InflightEstimateAlphaSearch, BodyBytes: 100, MaxTokens: 1, SearchCalls: 1}
+	for _, tc := range []struct{ unit, want float64 }{{1, 3}, {0, 0}} {
+		price = tc.unit
+		got, priced := svc.EstimateInflightReservation(ctx, key, req)
+		require.True(t, priced)
+		require.InDelta(t, tc.want, got, 1e-10)
+	}
+	key.User.ID, key.UserID = 602, 602
+	got, priced := svc.EstimateInflightReservation(ctx, key, req)
+	req.Kind = InflightEstimateToken
+	original, ok := svc.EstimateInflightReservation(ctx, key, req)
+	require.Equal(t, ok, priced)
+	require.Equal(t, original, got)
 }

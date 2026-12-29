@@ -165,6 +165,7 @@ func TestSettingService_AgentDomainShowsAgentBrand(t *testing.T) {
 		SettingKeyCustomEndpoints: `[{"name":"backup","endpoint":"https://backup.main.example.com"}]`,
 		SettingKeyContactInfo:     "main wechat",
 		SettingKeyDocURL:          "https://docs.main.example.com",
+		SettingKeySidebarGroups:   `{"groups":[{"id":"shop","label":"Main sidebar","visibility":"user","items":["/keys"]}]}`,
 		SettingKeyCustomMenuItems: `[{"id":"a","label":"Main shop","url":"https://shop.main.example.com","visibility":"user"}]`,
 
 		SettingKeyPurchaseSubscriptionEnabled: "true",
@@ -195,6 +196,7 @@ func TestSettingService_AgentDomainShowsAgentBrand(t *testing.T) {
 		require.Equal(t, want, view{public.SiteName, public.SiteLogo, public.SiteSubtitle, public.HomeContent, public.APIBaseURL, public.CustomEndpoints,
 			public.ContactInfo, public.DocURL, public.CustomMenuItems, public.PurchaseSubscriptionURL, public.BalanceLowNotifyRechargeURL}, host)
 		require.Equal(t, want.buy != "", public.PurchaseSubscriptionEnabled, host)
+		require.Equal(t, want.buy != "", len(public.SidebarGroups.Groups) > 0, host)
 		require.Equal(t, want.buy == "", settings.IsBrandedHost(ctx, host), host)
 
 		injected, err := settings.GetHostSettingsForInjection(ctx, host)
@@ -210,6 +212,7 @@ func TestSettingService_AgentDomainShowsAgentBrand(t *testing.T) {
 		if want.name != "Main Site" {
 			require.NotContains(t, string(payload), "main.example.com", "有品牌的代理站源码里不能有任何主站链接")
 			require.NotContains(t, string(payload), "main wechat")
+			require.NotContains(t, string(payload), "Main sidebar")
 		}
 		require.Equal(t, want.name, injected.(*PublicSettingsInjectionPayload).SiteName, host)
 	}

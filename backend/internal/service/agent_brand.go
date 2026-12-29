@@ -97,6 +97,7 @@ func (site *AgentSite) apply(settings *PublicSettings) {
 	settings.DocURL = site.DocURL
 	// 主站的菜单和购买链接会把客户带回主站
 	settings.CustomMenuItems = ""
+	settings.SidebarGroups = DefaultSidebarGroupsConfig()
 	settings.PurchaseSubscriptionEnabled = false
 	settings.PurchaseSubscriptionURL = ""
 	settings.BalanceLowNotifyRechargeURL = ""

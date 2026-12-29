@@ -77,8 +77,8 @@ func SetupRouter(
 	r.Use(middleware2.CORS(cfg.CORS))
 	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func(req *http.Request) []string {
 		// 代理站不展示主站的自定义页面，响应头里也不用带上它们的地址。
-		// 只看打开页面的请求，转发请求都是 POST，不在这里多做查询。
-		if req.Method == http.MethodGet && settingService.IsBrandedHost(req.Context(), req.Host) {
+		// 转发路径已由 SecurityHeaders 跳过，其他方法（包括 HEAD）也要隔离。
+		if settingService.IsBrandedHost(req.Context(), req.Host) {
 			return nil
 		}
 		if p := cachedFrameOrigins.Load(); p != nil {
