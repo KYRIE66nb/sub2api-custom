@@ -101,8 +101,25 @@ export interface AgentBrand {
   site_name: string
   /** data:image/...;base64 格式 */
   site_logo: string
+  contact_info: string
+  doc_url: string
   announcement_title: string
   announcement_content: string
+}
+
+export interface AgentBrandSubmission {
+  id: number
+  status: 'pending' | 'rejected'
+  reject_reason: string
+  submitted_at: string
+  brand: AgentBrand
+}
+
+export interface AgentBrandState {
+  /** 已生效、正在显示的品牌 */
+  live: AgentBrand
+  /** 待审核或被驳回的提交，没有时为 null */
+  submission: AgentBrandSubmission | null
 }
 
 export interface AgentCustomer extends AgentTotals {
@@ -178,11 +195,13 @@ export async function checkDomain(): Promise<AgentDomainCheck> {
   return data
 }
 
-export async function getBrand(): Promise<AgentBrand> {
-  const { data } = await apiClient.get<AgentBrand>('/agent/brand')
+export async function getBrand(): Promise<AgentBrandState> {
+  const { data } = await apiClient.get<AgentBrandState>('/agent/brand')
   return data
 }
 
-export async function setBrand(brand: AgentBrand): Promise<void> {
-  await apiClient.put('/agent/brand', brand)
+/** 有改动时提交给主站审核；改回已生效的内容或全部清空时直接生效 */
+export async function setBrand(brand: AgentBrand): Promise<AgentBrandState> {
+  const { data } = await apiClient.put<AgentBrandState>('/agent/brand', brand)
+  return data
 }

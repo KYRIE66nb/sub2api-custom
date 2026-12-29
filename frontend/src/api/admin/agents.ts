@@ -4,7 +4,16 @@
 
 import { apiClient } from '../client'
 import type { PaginatedResponse } from '@/types'
-import type { AgentBalance, AgentGroupPrice, AgentLedgerEntry, AgentLedgerKind, AgentProfile, AgentTotals } from '../agent'
+import type {
+  AgentBalance,
+  AgentBrand,
+  AgentBrandSubmission,
+  AgentGroupPrice,
+  AgentLedgerEntry,
+  AgentLedgerKind,
+  AgentProfile,
+  AgentTotals,
+} from '../agent'
 
 export interface AgentAdminSummary extends AgentProfile {
   email: string
@@ -47,6 +56,14 @@ export interface AddAgentLedgerRequest {
   note: string
   /** 同一笔操作重试时保持不变，避免重复登记 */
   request_id: string
+}
+
+export interface AgentBrandReview extends AgentBrandSubmission {
+  agent_id: number
+  email: string
+  domain: string
+  /** 当前正在显示的品牌，用来对照改了什么 */
+  live: AgentBrand
 }
 
 export async function list(): Promise<AgentAdminSummary[]> {
@@ -97,6 +114,20 @@ export async function setDomainTarget(target: string): Promise<void> {
   await apiClient.put('/admin/agents/domain-target', { target })
 }
 
+/** 所有待审核的品牌提交，先提交的在前 */
+export async function listBrandReviews(): Promise<AgentBrandReview[]> {
+  const { data } = await apiClient.get<AgentBrandReview[]>('/admin/agents/brand-reviews')
+  return data
+}
+
+export async function approveBrand(submissionId: number): Promise<void> {
+  await apiClient.post(`/admin/agents/brand-reviews/${submissionId}/approve`)
+}
+
+export async function rejectBrand(submissionId: number, reason: string): Promise<void> {
+  await apiClient.post(`/admin/agents/brand-reviews/${submissionId}/reject`, { reason })
+}
+
 const agentsAPI = {
   list,
   create,
@@ -107,6 +138,9 @@ const agentsAPI = {
   addLedgerEntry,
   getDomainTarget,
   setDomainTarget,
+  listBrandReviews,
+  approveBrand,
+  rejectBrand,
 }
 
 export default agentsAPI

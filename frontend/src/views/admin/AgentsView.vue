@@ -8,6 +8,10 @@
             <button class="btn btn-secondary px-2 md:px-3" :disabled="loading" :title="t('common.refresh')" @click="load">
               <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
             </button>
+            <button v-if="brandReviews.length" class="btn btn-secondary" @click="dialog = 'brandReviews'">
+              {{ t('admin.agents.brandReview.title') }}
+              <span class="badge badge-danger ml-2">{{ brandReviews.length }}</span>
+            </button>
             <button class="btn btn-secondary" @click="dialog = 'domainTarget'">{{ t('admin.agents.domainTarget.title') }}</button>
             <button class="btn btn-primary" @click="openForm(null)">
               <Icon name="plus" size="md" />
@@ -61,6 +65,7 @@
     </TablePageLayout>
 
     <AgentFormDialog v-if="dialog === 'form'" :agent="selected" @close="closeDialog" @saved="handleSaved" />
+    <AgentBrandReviewDialog v-if="dialog === 'brandReviews'" :reviews="brandReviews" @close="closeDialog" @reviewed="handleReviewed" />
     <AgentDomainTargetDialog v-if="dialog === 'domainTarget'" @close="closeDialog" />
     <AgentCostRatesDialog v-if="dialog === 'rates' && selected" :agent="selected" @close="closeDialog" @saved="load" />
     <AgentSettleDialog v-if="dialog === 'settle' && selected" :agent="selected" @close="closeDialog" @saved="handleSaved" />
@@ -88,7 +93,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import agentsAPI, { type AgentAdminSummary } from '@/api/admin/agents'
+import agentsAPI, { type AgentAdminSummary, type AgentBrandReview } from '@/api/admin/agents'
+import AgentBrandReviewDialog from '@/components/admin/agent/AgentBrandReviewDialog.vue'
 import AgentCostRatesDialog from '@/components/admin/agent/AgentCostRatesDialog.vue'
 import AgentDomainTargetDialog from '@/components/admin/agent/AgentDomainTargetDialog.vue'
 import AgentFormDialog from '@/components/admin/agent/AgentFormDialog.vue'
@@ -105,12 +111,13 @@ import { useAppStore } from '@/stores/app'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { formatCurrency } from '@/utils/format'
 
-type DialogName = 'form' | 'rates' | 'settle' | 'ledger' | 'status' | 'domainTarget'
+type DialogName = 'form' | 'rates' | 'settle' | 'ledger' | 'status' | 'domainTarget' | 'brandReviews'
 
 const { t } = useI18n()
 const appStore = useAppStore()
 
 const agents = ref<AgentAdminSummary[]>([])
+const brandReviews = ref<AgentBrandReview[]>([])
 const loading = ref(false)
 const dialog = ref<DialogName | null>(null)
 const selected = ref<AgentAdminSummary | null>(null)
@@ -158,12 +165,17 @@ function handleSaved(): void {
   void load()
 }
 
+async function handleReviewed(): Promise<void> {
+  await load()
+  if (!brandReviews.value.length) closeDialog()
+}
+
 const fetchLedger = (page: number, pageSize: number) => agentsAPI.listLedger(selected.value!.user_id, page, pageSize)
 
 async function load(): Promise<void> {
   loading.value = true
   try {
-    agents.value = await agentsAPI.list()
+    [agents.value, brandReviews.value] = await Promise.all([agentsAPI.list(), agentsAPI.listBrandReviews()])
   } catch (error) {
     appStore.showError(extractI18nErrorMessage(error, t, 'agent.errors', t('agent.loadFailed')))
   } finally {
