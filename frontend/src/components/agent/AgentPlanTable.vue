@@ -5,7 +5,7 @@
       <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('agent.plans.hint') }}</p>
     </div>
 
-    <DataTable :columns="columns" :data="plans" row-key="plan_id">
+    <DataTable :columns="columns" :data="plans" :row-key="planRowKey">
       <template #cell-name="{ row }">
         <span class="font-medium text-gray-900 dark:text-white">{{ row.name }}</span>
         <span class="ml-2 text-xs text-gray-500 dark:text-dark-400">{{ row.group_name }}</span>
@@ -34,6 +34,10 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const plans = ref<AgentPlanPrice[]>([])
+
+function planRowKey(plan: AgentPlanPrice): string {
+  return `${plan.plan_type}:${plan.plan_id}`
+}
 
 const columns = computed<Column[]>(() => [
   { key: 'name', label: t('agent.plans.name') },

@@ -24,7 +24,9 @@ const (
 
 	// 以下两段依赖别名 o = payment_orders。退款没有成功的订单仍算已付款。
 	agentPaidStatusSQL = `o.status IN ('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'REFUND_REQUESTED',
-                    'REFUNDING', 'REFUND_PENDING', 'REFUND_FAILED')`
+                    'REFUNDING', 'REFUND_PENDING', 'REFUND_FAILED')
+   AND o.provider_snapshot->>'account_type' IS DISTINCT FROM 'enterprise'
+   AND o.provider_snapshot->>'enterprise_unfulfilled_refund' IS DISTINCT FROM 'true'`
 	agentPaidAtSQL = `COALESCE(o.completed_at, o.paid_at, o.created_at)`
 
 	// agentPaidOrderSQL 选出代理客户真正付了钱的余额充值订单（o = payment_orders，a = agents）。
@@ -73,6 +75,11 @@ SET site_name = EXCLUDED.site_name,
                            THEN b.announcement_at ELSE NOW() END,
     updated_at = NOW()`
 
+	// 个人账号转为企业后，原邀请关系仍在，客户列表和人数与可加价客户保持一致。
+	agentCustomersSQL = `
+FROM user_affiliates ua
+JOIN users u ON u.id = ua.user_id AND u.account_type = 'personal'`
+
 	// agentSalesSQL 把按量用量和套餐订单合成一份销售明细，所有统计都从这里汇总。
 	// 套餐不加价，销售额就是主站售价；它的真实成本随用量产生，记在用量那一侧。
 	agentSalesSQL = `(
@@ -106,33 +113,66 @@ func agentCostRateSQL(agentID, groupID, at string) string {
 		fmt.Sprintf(latest, agentID, "c.group_id IS NULL", at) + ")"
 }
 
-// actual_cost 里已经包含代理自己加的倍率，除掉它才是主站售价，进货折扣按主站售价算。
+// 正常扣费在写用量前提交分摊。月卡和固定费用可能先写日志，重试成功后才原子地删除
+// month_card_billing_pending 并提交分摊。等待期间只标记小时桶，不把待扣费当作销售额。
+// $1 是窗口起点，$2、$3 仅用于补算窗口外的单个客户、单个小时。
+// 账号转换记录存的是新身份。若用量之后发生过切换，下一次转为企业说明当时是个人；
+// 否则沿用当前身份。转换接口禁止同类型转换，查询走 enterprise_conversions_user_created。
+const agentUsageWindowSQL = `
+ AND u.created_at >= $1::timestamptz
+ AND u.created_at < COALESCE($2::timestamptz, 'infinity')
+ AND ($3::bigint IS NULL OR u.user_id = $3)
+ AND COALESCE((
+    SELECT e.account_type = 'enterprise' FROM enterprise_conversions e
+    WHERE e.user_id = u.user_id AND e.created_at > u.created_at
+    ORDER BY e.created_at, e.id LIMIT 1
+ ), customer.account_type = 'personal')`
+
+// 共享额度按加价后的售价替付。月卡补扣的余额已经扣过共享额度，不再减一次，也不加价。
 var agentRollupSQL = `
-INSERT INTO agent_usage_hourly (agent_id, customer_id, group_id, bucket, requests, revenue, base_revenue, cost, account_cost)
+INSERT INTO agent_usage_hourly (agent_id, customer_id, group_id, bucket, requests, revenue, base_revenue, cost, account_cost, billing_pending)
 SELECT p.agent_id, u.user_id, COALESCE(u.group_id, 0), date_trunc('hour', u.created_at, 'UTC'),
-       COUNT(*),
-       SUM(u.actual_cost),
+       COUNT(*) FILTER (WHERE s.paid > 0),
+       SUM(s.paid),
        SUM(b.price),
        SUM(b.price * r.cost_rate),
-       SUM(COALESCE(u.account_stats_cost, u.total_cost) * COALESCE(u.account_rate_multiplier, 1))
+       SUM(COALESCE(u.account_stats_cost, u.total_cost) * COALESCE(u.account_rate_multiplier, 1)
+           * LEAST(1, s.paid / u.actual_cost)),
+       BOOL_OR(pending.request_id IS NOT NULL)
 FROM agent_active_periods p
 JOIN user_affiliates ua ON ua.inviter_id = p.agent_id
+JOIN users customer ON customer.id = ua.user_id
 JOIN usage_logs u ON u.user_id = ua.user_id
- AND u.billing_type = 0
- AND u.actual_cost > 0
- AND u.created_at >= $1::timestamptz
+ AND u.billing_type IN (0, 1)
+ AND u.actual_cost > 0` + agentUsageWindowSQL + `
  AND u.created_at >= p.started_at
  AND (p.ended_at IS NULL OR u.created_at < p.ended_at)
+LEFT JOIN month_card_billing_pending pending ON pending.request_id = u.request_id AND pending.api_key_id = u.api_key_id
+LEFT JOIN site_shared_credit_allocations sc ON sc.request_id = u.request_id AND sc.api_key_id = u.api_key_id AND u.billing_type = 0
+LEFT JOIN month_card_allocations mc ON mc.request_id = u.request_id AND mc.api_key_id = u.api_key_id
+ AND mc.kind = 'balance' AND u.billing_type = 1
 JOIN LATERAL (SELECT ` + agentCostRateSQL("p.agent_id", "u.group_id", "u.created_at") + ` AS cost_rate) r
   ON r.cost_rate IS NOT NULL
-CROSS JOIN LATERAL (SELECT u.actual_cost / COALESCE(u.agent_markup, 1) AS price) b
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN pending.request_id IS NOT NULL THEN 0
+                WHEN u.billing_type = 1 THEN COALESCE(mc.amount_usd, 0)
+                -- 显式缓存固定费用写重试记录之前就可能失败，必须有扣费成功记录。
+                WHEN u.request_id LIKE '` + service.GeminiCachedContentUsageRequestIDPrefix + `%'
+                 AND NOT EXISTS (SELECT 1 FROM usage_billing_dedup d WHERE d.request_id=u.request_id AND d.api_key_id=u.api_key_id)
+                 AND NOT EXISTS (SELECT 1 FROM usage_billing_dedup_archive d WHERE d.request_id=u.request_id AND d.api_key_id=u.api_key_id)
+                THEN 0
+                ELSE GREATEST(0, ROUND(u.actual_cost - COALESCE(sc.covered_cost_usd, 0), 8)) END AS paid
+) s
+CROSS JOIN LATERAL (SELECT s.paid / COALESCE(u.agent_markup, 1) AS price) b
+WHERE s.paid > 0 OR pending.request_id IS NOT NULL
 GROUP BY 1, 2, 3, 4
 ON CONFLICT (agent_id, customer_id, group_id, bucket) DO UPDATE
 SET requests = EXCLUDED.requests,
     revenue = EXCLUDED.revenue,
     base_revenue = EXCLUDED.base_revenue,
     cost = EXCLUDED.cost,
-    account_cost = EXCLUDED.account_cost`
+    account_cost = EXCLUDED.account_cost,
+    billing_pending = EXCLUDED.billing_pending`
 
 // agentPlanOrderSQL 把代理客户新完成的套餐订单记下来，$1 = 每 1 元实付折合的平台额度。
 // 已经发过普通邀请返利的订单（发货时邀请人还不是代理）不再计差价。
@@ -143,7 +183,10 @@ SELECT o.id, p.agent_id, o.user_id, COALESCE(o.subscription_group_id, 0), ` + ag
 FROM agent_active_periods p
 JOIN user_affiliates ua ON ua.inviter_id = p.agent_id
 JOIN payment_orders o ON o.user_id = ua.user_id
- AND o.order_type = 'subscription'
+ AND o.order_type IN ('subscription', 'month_card')
+ -- 无法发卡的自动退款订单短暂处于 COMPLETED，不能先给代理分账。
+ AND NOT (o.order_type = 'month_card' AND o.refund_amount >= o.amount
+          AND NOT EXISTS (SELECT 1 FROM month_card_cards card WHERE card.order_id = o.id))
  AND ` + agentPaidStatusSQL + `
  AND ` + agentPaidAtSQL + ` >= p.started_at
  AND (p.ended_at IS NULL OR ` + agentPaidAtSQL + ` < p.ended_at)
@@ -166,21 +209,27 @@ WHERE o.id = po.order_id
   AND po.refunded = 0`
 
 // 只算客户在代理名下买过这个套餐之后的用量，开通代理前买的、后台赠送的不算到代理头上。
-// 单独占一列，和按量计费的汇总互不覆盖。
+// 余额补扣分摊的真实成本已计入按量汇总，套餐只记剩余部分。
 const agentPlanAccountCostSQL = `
 INSERT INTO agent_usage_hourly (agent_id, customer_id, group_id, bucket, requests, revenue, base_revenue, cost, account_cost, plan_account_cost)
 SELECT po.agent_id, po.customer_id, po.group_id, date_trunc('hour', u.created_at, 'UTC'), 0, 0, 0, 0, 0,
-       SUM(COALESCE(u.account_stats_cost, u.total_cost) * COALESCE(u.account_rate_multiplier, 1))
+       SUM(COALESCE(u.account_stats_cost, u.total_cost) * COALESCE(u.account_rate_multiplier, 1)
+           * (1 - LEAST(1, COALESCE(mc.amount_usd / NULLIF(u.actual_cost, 0), 0))))
 FROM (
     SELECT agent_id, customer_id, group_id, MIN(sold_at) AS first_sold_at
     FROM agent_plan_orders
     GROUP BY 1, 2, 3
 ) po
+JOIN users customer ON customer.id = po.customer_id
 JOIN usage_logs u ON u.user_id = po.customer_id
  AND u.group_id = po.group_id
- AND u.billing_type = 1
- AND u.created_at >= $1::timestamptz
+ AND u.billing_type = 1` + agentUsageWindowSQL + `
  AND u.created_at >= po.first_sold_at
+LEFT JOIN month_card_allocations mc ON mc.request_id = u.request_id AND mc.api_key_id = u.api_key_id AND mc.kind = 'balance'
+WHERE NOT EXISTS (
+    SELECT 1 FROM month_card_billing_pending pending
+    WHERE pending.request_id = u.request_id AND pending.api_key_id = u.api_key_id
+)
 GROUP BY 1, 2, 3, 4
 ON CONFLICT (agent_id, customer_id, group_id, bucket) DO UPDATE
 SET plan_account_cost = EXCLUDED.plan_account_cost`
@@ -217,8 +266,11 @@ WITH used AS (
 ), paid AS (
     -- refund_amount 在申请退款时就写成全额，退款失败也不清零，只有真正退款成功才能减
     SELECT used.agent_id, used.customer_id,
-           SUM(o.amount - CASE WHEN o.status IN ('PARTIALLY_REFUNDED', 'REFUNDED')
-                               THEN o.refund_amount ELSE 0 END) AS amount
+           SUM((o.amount - o.bonus_amount) *
+               CASE WHEN o.amount <= 0 THEN 0
+                    WHEN o.status IN ('PARTIALLY_REFUNDED', 'REFUNDED')
+                    THEN 1 - LEAST(1, o.refund_amount / o.amount)
+                    ELSE 1 END) AS amount
     FROM used
     JOIN agents a ON a.user_id = used.agent_id
     JOIN payment_orders o ON o.user_id = used.customer_id
@@ -281,20 +333,49 @@ SELECT (SELECT MAX(bucket) FROM agent_usage_hourly),
 			since = latestBucket.Time.Add(-agentRollupLookback)
 		}
 
-		date := today.Format(agentDateLayout)
-		for _, step := range []struct {
+		// 先清除标记，仍在等待的请求会在同一事务内重新标记。全额替付不会写入销售额，
+		// 也能正确清除标记。超出常规窗口时只查该客户、该小时，避免回扫全部历史。
+		type retryBucket struct {
+			customerID int64
+			bucket     time.Time
+		}
+		retries, err := queryAgentRows(ctx, tx, "pending agent usage", `
+WITH pending AS (
+    UPDATE agent_usage_hourly SET billing_pending = FALSE WHERE billing_pending
+    RETURNING customer_id, bucket
+)
+SELECT DISTINCT customer_id, bucket FROM pending WHERE bucket < $1`, []any{since}, func(rows *sql.Rows) (r retryBucket, err error) {
+			err = rows.Scan(&r.customerID, &r.bucket)
+			return r, err
+		})
+		if err != nil {
+			return err
+		}
+
+		type step struct {
 			name  string
 			query string
 			args  []any
 			count *int64
-		}{
-			{"roll up agent usage", agentRollupSQL, []any{since}, &result.UsageRows},
-			{"credit agent margin", agentCreditSQL, []any{date}, &result.LedgerEntries},
+		}
+		steps := []step{
 			{"record agent plan orders", agentPlanOrderSQL, []any{creditRate}, nil},
 			{"apply agent plan refunds", agentPlanRefundSQL, nil, nil},
-			{"roll up agent plan usage cost", agentPlanAccountCostSQL, []any{since}, nil},
-			{"credit agent plan margin", agentPlanCreditSQL, []any{date}, &result.LedgerEntries},
-		} {
+		}
+		addWindow := func(args ...any) {
+			steps = append(steps,
+				step{"roll up agent usage", agentRollupSQL, args, &result.UsageRows},
+				step{"roll up agent plan usage cost", agentPlanAccountCostSQL, args, nil})
+		}
+		addWindow(since, nil, nil)
+		for _, retry := range retries {
+			addWindow(retry.bucket, retry.bucket.Add(time.Hour), retry.customerID)
+		}
+		date := today.Format(agentDateLayout)
+		steps = append(steps,
+			step{"credit agent margin", agentCreditSQL, []any{date}, &result.LedgerEntries},
+			step{"credit agent plan margin", agentPlanCreditSQL, []any{date}, &result.LedgerEntries})
+		for _, step := range steps {
 			res, err := tx.ExecContext(ctx, step.query, step.args...)
 			if err != nil {
 				return fmt.Errorf("%s: %w", step.name, err)
@@ -318,7 +399,7 @@ func (r *agentRepository) Get(ctx context.Context, userID int64) (*service.Agent
 SELECT a.user_id, a.status, COALESCE(a.domain, ''), a.freeze_days, a.markup::double precision, a.created_at,
        `+agentCostRateSQL("a.user_id", "NULL", "NOW()")+`::double precision,
        COALESCE((SELECT aff_code FROM user_affiliates WHERE user_id = a.user_id), ''),
-       (SELECT COUNT(*) FROM user_affiliates WHERE inviter_id = a.user_id)
+       (SELECT COUNT(*) `+agentCustomersSQL+` WHERE ua.inviter_id = a.user_id)
 FROM agents a
 WHERE a.user_id = $1`, []any{userID},
 		&a.UserID, &a.Status, &a.Domain, &a.FreezeDays, &a.Markup, &a.CreatedAt, &a.DefaultCostRate, &a.AffCode, &a.CustomerCount)
@@ -367,17 +448,31 @@ func (r *agentRepository) FindActiveByDomain(ctx context.Context, domain string)
 	return userID, nil
 }
 
+// 和账号转换共用用户行锁，避免开通代理后无法绑定邀请人。
+func requirePersonalAgent(ctx context.Context, tx *dbent.Client, id int64) error {
+	var accountType string
+	err := scanSingleRow(ctx, tx, "SELECT account_type FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", []any{id}, &accountType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrUserNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock agent user: %w", err)
+	}
+	if accountType != service.AccountTypePersonal {
+		return service.ErrEnterpriseFeature
+	}
+	return nil
+}
+
 func (r *agentRepository) Create(ctx context.Context, input service.AgentCreateInput) error {
 	return withEntTx(ctx, r.client, func(ctx context.Context, tx *dbent.Client) error {
-		res, err := tx.ExecContext(ctx, `
-INSERT INTO agents (user_id, domain, freeze_days)
-SELECT id, NULLIF($2, ''), $3 FROM users WHERE id = $1 AND deleted_at IS NULL`,
-			input.UserID, input.Domain, input.FreezeDays)
-		if err != nil {
-			return translateAgentConflict(err)
+		if err := requirePersonalAgent(ctx, tx, input.UserID); err != nil {
+			return err
 		}
-		if affected, _ := res.RowsAffected(); affected == 0 {
-			return service.ErrUserNotFound
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO agents (user_id, domain, freeze_days) VALUES ($1, NULLIF($2, ''), $3)`,
+			input.UserID, input.Domain, input.FreezeDays); err != nil {
+			return translateAgentConflict(err)
 		}
 		// 代理要有邀请码才能发推广链接
 		if _, err := ensureUserAffiliateWithClient(ctx, tx, input.UserID); err != nil {
@@ -396,6 +491,11 @@ SELECT id, NULLIF($2, ''), $3 FROM users WHERE id = $1 AND deleted_at IS NULL`,
 
 func (r *agentRepository) Update(ctx context.Context, userID int64, input service.AgentUpdateInput) error {
 	return withEntTx(ctx, r.client, func(ctx context.Context, tx *dbent.Client) error {
+		if input.Status != nil && *input.Status == service.AgentStatusActive {
+			if err := requirePersonalAgent(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
 		var oldStatus string
 		if err := lockAgent(ctx, tx, userID, &oldStatus); err != nil {
 			return err
@@ -480,8 +580,7 @@ ON CONFLICT (agent_id, group_id) DO UPDATE SET markup = EXCLUDED.markup, updated
 }
 
 func (r *agentRepository) CustomerMarkups(ctx context.Context, customerID int64) (service.AgentMarkups, error) {
-	return r.queryMarkups(ctx, `
-FROM user_affiliates ua
+	return r.queryMarkups(ctx, agentCustomersSQL+`
 JOIN agents a ON a.user_id = ua.inviter_id AND a.status = 'active'
 LEFT JOIN agent_group_markups gm ON gm.agent_id = a.user_id
 WHERE ua.user_id = $1`, customerID)
@@ -771,7 +870,7 @@ func (r *agentRepository) Balance(ctx context.Context, userID int64, today time.
 func (r *agentRepository) CashRates(ctx context.Context, userID int64) ([]service.AgentCashRate, error) {
 	return queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent cash rates", `
 SELECT COALESCE(NULLIF(UPPER(o.provider_snapshot->>'currency'), ''), 'CNY') AS currency,
-       (SUM(`+agentNetPaidSQL+`) / SUM(COALESCE(po.amount, o.amount)))::double precision
+       (SUM(`+agentNetPaidSQL+`) / SUM(COALESCE(po.amount, o.amount - o.bonus_amount)))::double precision
 FROM agents a
 JOIN user_affiliates ua ON ua.inviter_id = a.user_id
 JOIN payment_orders o ON o.user_id = ua.user_id
@@ -779,15 +878,20 @@ LEFT JOIN agent_plan_orders po ON po.order_id = o.id AND po.agent_id = a.user_id
 WHERE a.user_id = $1
   AND (po.order_id IS NOT NULL OR (`+agentPaidOrderSQL+`))
 GROUP BY currency
-HAVING SUM(COALESCE(po.amount, o.amount)) > 0`, []any{userID}, func(rows *sql.Rows) (c service.AgentCashRate, err error) {
+HAVING SUM(COALESCE(po.amount, o.amount - o.bonus_amount)) > 0`, []any{userID}, func(rows *sql.Rows) (c service.AgentCashRate, err error) {
 		err = rows.Scan(&c.Currency, &c.PerCredit)
 		return c, err
 	})
 }
 
+// 与 Group.BaseRateMultiplierAt 一致，起点包含、终点不含。
+const agentCurrentGroupRateSQL = `(CASE WHEN g.temporary_rate_enabled AND g.temporary_rate_multiplier > 0
+    AND g.temporary_rate_starts_at <= NOW() AND NOW() < g.temporary_rate_ends_at
+    THEN g.temporary_rate_multiplier ELSE g.rate_multiplier END)`
+
 func (r *agentRepository) ListPublicGroupPrices(ctx context.Context, userID int64) ([]service.AgentGroupPrice, error) {
 	return queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent group prices", `
-SELECT g.id, g.name, g.platform, g.rate_multiplier::double precision,
+SELECT g.id, g.name, g.platform, `+agentCurrentGroupRateSQL+`::double precision,
        `+agentCostRateSQL("a.user_id", "g.id", "NOW()")+`::double precision,
        COALESCE(gm.markup, a.markup)::double precision, gm.markup::double precision
 FROM agents a
@@ -804,23 +908,30 @@ ORDER BY g.sort_order, g.id`, []any{userID}, func(rows *sql.Rows) (p service.Age
 
 func (r *agentRepository) ListPlanPrices(ctx context.Context, userID int64) ([]service.AgentPlanPrice, error) {
 	return queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent plan prices", `
-SELECT p.id, p.name, g.name, p.price::double precision, p.currency, p.validity_days, p.validity_unit,
+SELECT p.id, p.plan_type, p.name, g.name, p.price::double precision, p.currency, p.validity_days, p.validity_unit,
        `+agentCostRateSQL("a.user_id", "g.id", "NOW()")+`::double precision
 FROM agents a
-CROSS JOIN subscription_plans p
+CROSS JOIN (
+    SELECT id, 'subscription' AS plan_type, name, group_id, price, currency, validity_days, validity_unit, sort_order
+    FROM subscription_plans WHERE for_sale
+    UNION ALL
+    SELECT id, 'month_card', name, group_id, price_cny, 'CNY', 30, 'day', sort_order
+    FROM month_card_products
+    WHERE for_sale AND (sale_starts_at IS NULL OR sale_starts_at <= NOW())
+                   AND (sale_ends_at IS NULL OR NOW() < sale_ends_at)
+) p
 JOIN groups g ON g.id = p.group_id
 WHERE a.user_id = $1
-  AND p.for_sale
   AND g.deleted_at IS NULL AND g.status = 'active' AND g.subscription_type = 'subscription'
-ORDER BY p.sort_order, p.id`, []any{userID}, func(rows *sql.Rows) (p service.AgentPlanPrice, err error) {
-		err = rows.Scan(&p.PlanID, &p.Name, &p.GroupName, &p.Price, &p.Currency, &p.ValidityDays, &p.ValidityUnit, &p.CostRate)
+ORDER BY p.sort_order, p.id, p.plan_type`, []any{userID}, func(rows *sql.Rows) (p service.AgentPlanPrice, err error) {
+		err = rows.Scan(&p.PlanID, &p.PlanType, &p.Name, &p.GroupName, &p.Price, &p.Currency, &p.ValidityDays, &p.ValidityUnit, &p.CostRate)
 		return p, err
 	})
 }
 
 func (r *agentRepository) ListGroupStats(ctx context.Context, userID int64, since time.Time) ([]service.AgentGroupStats, error) {
 	return queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent group stats", `
-SELECT g.id, g.name, g.platform, g.subscription_type = 'subscription', g.rate_multiplier::double precision,
+SELECT g.id, g.name, g.platform, g.subscription_type = 'subscription', `+agentCurrentGroupRateSQL+`::double precision,
        `+agentCostRateSQL("a.user_id", "g.id", "NOW()")+`::double precision,
        COALESCE(gm.markup, a.markup)::double precision, gm.markup::double precision,
        (SELECT c.cost_rate::double precision FROM agent_cost_rates c
@@ -842,7 +953,9 @@ LEFT JOIN (
 ) h ON h.group_id = g.id
 WHERE a.user_id = $1
   AND g.deleted_at IS NULL AND g.status = 'active'
-  AND (g.subscription_type = 'standard' OR EXISTS (SELECT 1 FROM subscription_plans p WHERE p.group_id = g.id))
+  AND (g.subscription_type = 'standard'
+       OR EXISTS (SELECT 1 FROM subscription_plans p WHERE p.group_id = g.id)
+       OR EXISTS (SELECT 1 FROM month_card_products p WHERE p.group_id = g.id))
 ORDER BY g.sort_order, g.id`, []any{userID, since}, func(rows *sql.Rows) (s service.AgentGroupStats, err error) {
 		err = rows.Scan(&s.GroupID, &s.Name, &s.Platform, &s.Subscription, &s.RateMultiplier, &s.CostRate, &s.Markup, &s.CustomMarkup, &s.CustomCostRate,
 			&s.Revenue, &s.BaseRevenue, &s.Cost, &s.AccountCost)
@@ -852,7 +965,7 @@ ORDER BY g.sort_order, g.id`, []any{userID, since}, func(rows *sql.Rows) (s serv
 
 func (r *agentRepository) ListCustomers(ctx context.Context, userID int64, page, pageSize int) ([]service.AgentCustomer, int64, error) {
 	var total int64
-	if err := scanSingleRow(ctx, clientFromContext(ctx, r.client), "SELECT COUNT(*) FROM user_affiliates WHERE inviter_id = $1", []any{userID}, &total); err != nil {
+	if err := scanSingleRow(ctx, clientFromContext(ctx, r.client), "SELECT COUNT(*) "+agentCustomersSQL+" WHERE ua.inviter_id = $1", []any{userID}, &total); err != nil {
 		return nil, 0, fmt.Errorf("count agent customers: %w", err)
 	}
 	items, err := queryAgentRows(ctx, clientFromContext(ctx, r.client), "agent customers", `
@@ -862,9 +975,7 @@ SELECT ua.user_id, COALESCE(u.email, ''), COALESCE(u.username, ''), COALESCE(u.c
        COALESCE(h.revenue, 0)::double precision,
        COALESCE(h.cost, 0)::double precision,
        COALESCE(h.revenue - h.cost, 0)::double precision,
-       COALESCE(h.plan_profit, 0)::double precision
-FROM user_affiliates ua
-LEFT JOIN users u ON u.id = ua.user_id
+       COALESCE(h.plan_profit, 0)::double precision`+agentCustomersSQL+`
 LEFT JOIN (
     SELECT customer_id, SUM(requests) AS requests, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(plan_profit) AS plan_profit
     FROM `+agentSalesSQL+` WHERE agent_id = $1 GROUP BY customer_id
@@ -907,7 +1018,7 @@ SELECT a.user_id, COALESCE(u.email, ''), COALESCE(u.username, ''),
        a.status, COALESCE(a.domain, ''), a.freeze_days, a.markup::double precision, a.created_at,
        `+agentCostRateSQL("a.user_id", "NULL", "NOW()")+`::double precision,
        COALESCE((SELECT aff_code FROM user_affiliates WHERE user_id = a.user_id), ''),
-       (SELECT COUNT(*) FROM user_affiliates WHERE inviter_id = a.user_id),
+       (SELECT COUNT(*) `+agentCustomersSQL+` WHERE ua.inviter_id = a.user_id),
        total.*, recent.*, balance.*
 FROM agents a
 LEFT JOIN users u ON u.id = a.user_id

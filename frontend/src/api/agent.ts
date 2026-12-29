@@ -66,6 +66,7 @@ export interface AgentGroupPrice {
 }
 
 export interface AgentPlanPrice {
+  plan_type: 'subscription' | 'month_card'
   plan_id: number
   name: string
   group_name: string

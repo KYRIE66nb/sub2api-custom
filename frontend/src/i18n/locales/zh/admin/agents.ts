@@ -37,7 +37,7 @@ export default {
     },
     rates: {
       title: '{email} 的进货折扣',
-      hint: '进货价 = 主站售价 × 进货折扣，套餐按所属分组的折扣算。改动只影响之后的用量和套餐订单，历史账单不变。套餐刚卖出时用量还少，真实成本占比会偏低。',
+      hint: '进货价 = 主站售价 × 进货折扣，订阅套餐和月卡按所属分组的折扣算。改动只影响之后的用量和套餐订单，历史账单不变。套餐刚卖出时用量还少，真实成本占比会偏低。',
       defaultRate: '默认折扣（%）',
       group: '分组',
       groupRate: '{group} 的进货折扣（%）',
@@ -45,7 +45,7 @@ export default {
       accountCost: '真实成本占主站售价（近 30 天）',
       belowCost: '低于真实成本',
       markup: '代理售价倍率',
-      plan: '订阅套餐',
+      plan: '订阅分组',
     },
     domainTarget: {
       title: '域名解析地址',

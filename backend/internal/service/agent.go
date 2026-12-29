@@ -124,9 +124,10 @@ type AgentGroupPrice struct {
 	CustomMarkup   *float64 `json:"custom_markup"`
 }
 
-// AgentPlanPrice 是在售的订阅套餐，代理赚 Price × (1 - CostRate)，币种同套餐标价。
+// AgentPlanPrice 是在售的订阅套餐或月卡，代理赚 Price × (1 - CostRate)，币种同套餐标价。
 type AgentPlanPrice struct {
 	PlanID       int64   `json:"plan_id"`
+	PlanType     string  `json:"plan_type"`
 	Name         string  `json:"name"`
 	GroupName    string  `json:"group_name"`
 	Price        float64 `json:"price"`

@@ -59,12 +59,15 @@ CREATE TABLE IF NOT EXISTS agent_usage_hourly (
     revenue      NUMERIC(20,10) NOT NULL,
     cost         NUMERIC(20,10) NOT NULL,
     account_cost NUMERIC(20,10) NOT NULL,
+    billing_pending BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (agent_id, customer_id, group_id, bucket)
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_usage_hourly_bucket ON agent_usage_hourly(bucket);
+CREATE INDEX IF NOT EXISTS idx_agent_usage_hourly_pending ON agent_usage_hourly(bucket, customer_id) WHERE billing_pending;
 
 COMMENT ON TABLE agent_usage_hourly IS '代理客户的余额计费用量，按小时汇总，可重复计算';
+COMMENT ON COLUMN agent_usage_hourly.billing_pending IS '有待重试的扣费，超出常规回看窗口后仍需重算该客户的这个小时';
 COMMENT ON COLUMN agent_usage_hourly.group_id IS '分组 ID；0 表示用量日志没有记录分组';
 COMMENT ON COLUMN agent_usage_hourly.revenue IS '销售额：客户实际扣费';
 COMMENT ON COLUMN agent_usage_hourly.cost IS '代理的进货成本：销售额 × 当时的进货折扣';

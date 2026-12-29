@@ -130,13 +130,22 @@ func (f *agentFixture) useMarkedUp(customerID int64, groupID any, price, markup 
 	f.insertUsage(customerID, groupID, price, markup, at, service.BillingTypeBalance)
 }
 
-func (f *agentFixture) insertUsage(customerID int64, groupID any, price float64, markup any, at time.Time, billingType int8) {
+func (f *agentFixture) insertUsage(customerID int64, groupID any, price float64, markup any, at time.Time, billingType int8) string {
 	f.t.Helper()
+	requestID := f.unique("req")
 	f.exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, group_id, request_id, model, total_cost, actual_cost, agent_markup,
                         account_rate_multiplier, billing_type, created_at)
 VALUES ($1, $2, $3, $4, $5, 'claude-test', $6::numeric * 2, $6::numeric * COALESCE($7::numeric, 1), $7::numeric, 0.3, $8, $9)`,
-		customerID, f.apiKeys[customerID], f.accountID, groupID, f.unique("req"), price, markup, billingType, at)
+		customerID, f.apiKeys[customerID], f.accountID, groupID, requestID, price, markup, billingType, at)
+	return requestID
+}
+
+func (f *agentFixture) cover(requestID string, amount float64) {
+	f.t.Helper()
+	f.exec(`
+INSERT INTO site_shared_credit_allocations (request_id, api_key_id, user_id, group_id, amount_usd, covered_cost_usd)
+SELECT request_id, api_key_id, user_id, group_id, $2, $2 FROM usage_logs WHERE request_id = $1`, requestID, amount)
 }
 
 func (f *agentFixture) pay(customerID int64, amount, payAmount, feeRate float64, at time.Time) int64 {
@@ -360,6 +369,9 @@ func TestAgentCostRate_GroupOverrideAndReset(t *testing.T) {
 		return nil
 	}
 	require.InDelta(t, 0.8, priceOf(group).CostRate, 1e-9)
+	f.exec(`UPDATE groups SET temporary_rate_enabled=true,temporary_rate_starts_at=NOW(),
+temporary_rate_ends_at=NOW()+interval '1 hour',temporary_rate_multiplier=0.25 WHERE id=$1`, group)
+	require.Equal(t, 0.25, priceOf(group).RateMultiplier)
 	require.Nil(t, priceOf(exclusive), "专属分组不展示给代理")
 	require.Nil(t, priceOf(subscription), "套餐分组不按量计费，单独列在套餐价格里")
 
@@ -377,6 +389,9 @@ func TestAgentCostRate_GroupOverrideAndReset(t *testing.T) {
 	ids := map[int64]bool{}
 	for _, s := range stats {
 		ids[s.GroupID] = true
+		if s.GroupID == group {
+			require.Equal(t, 0.25, s.RateMultiplier)
+		}
 		require.Nil(t, s.CustomCostRate)
 	}
 	require.True(t, ids[group] && ids[exclusive])
@@ -863,7 +878,9 @@ func (f *agentFixture) ledgerRows(orderID int64) []float64 {
 
 func (f *agentFixture) requirePlanLedger(orderID int64, want []float64, msg string) {
 	f.t.Helper()
-	require.InDeltaSlice(f.t, want, f.ledgerRows(orderID), 1e-8, msg)
+	got := f.ledgerRows(orderID)
+	require.Len(f.t, got, len(want), msg)
+	require.InDeltaSlice(f.t, want, got, 1e-8, msg)
 }
 
 func TestAgentPlans_ConvertedDiscountedAndRefundedPerOrder(t *testing.T) {
@@ -1037,5 +1054,320 @@ func TestAgentPlans_DoNotTouchBalanceBilling(t *testing.T) {
 	require.NotEqual(t, -1, index)
 	require.InDelta(t, 0.5, plans[index].CostRate, 1e-9)
 	require.Equal(t, "CNY", plans[index].Currency)
+	require.Equal(t, "subscription", plans[index].PlanType)
 	require.False(t, slices.ContainsFunc(plans, func(p service.AgentPlanPrice) bool { return p.Name == "Off" }), "下架的套餐不展示")
+}
+
+func TestAgentSettle_BonusAndRefundCap(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	full, half := f.newCustomer(f.agentID), f.newCustomer(f.agentID)
+	for _, customer := range []int64{full, half} {
+		order := f.pay(customer, 120, 100, 0, f.start)
+		f.exec("UPDATE payment_orders SET bonus_amount = 20 WHERE id = $1", order)
+		if customer == half {
+			f.refund(order, "PARTIALLY_REFUNDED", 60)
+			f.use(customer, nil, 60, f.start)
+		} else {
+			f.refund(order, "REFUND_FAILED", 120)
+			f.use(customer, nil, 120, f.start)
+		}
+	}
+	zero := f.pay(full, 0, 0, 0, f.start)
+	f.refund(zero, "REFUNDED", 0)
+	for range 10 {
+		f.settle()
+		f.requireTotals(f.agentID, 180, 144)
+		f.requireCredited(full, 20, "毛利 24 × 本金 100 / 消费 120")
+		f.requireCredited(half, 10, "毛利 12 × 退款后本金 50 / 消费 60")
+	}
+	rates, err := f.repo.CashRates(f.ctx, f.agentID)
+	require.NoError(t, err)
+	require.Len(t, rates, 1)
+	require.InDelta(t, 1, rates[0].PerCredit, 1e-8, "折算现金时分母不含赠送")
+}
+
+func TestAgentSettle_SharedCreditUsesCustomerShare(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	customer := f.newCustomer(f.agentID)
+	group := f.newGroup(service.Group{RateMultiplier: 1})
+	f.pay(customer, 100, 100, 0, f.start)
+	partial := f.insertUsage(customer, group, 10, 1.2, f.start, service.BillingTypeBalance)
+	f.cover(partial, 3)
+	// 两个表的精度不同，全额替付可能留下不足 0.000000005 的尾差。
+	full := f.insertUsage(customer, group, 3.0000000001, nil, f.start, service.BillingTypeBalance)
+	f.cover(full, 3)
+	for range 10 {
+		f.settle()
+		f.requireTotals(f.agentID, 9, 6)
+		f.requireCredited(customer, 3, "客户自付 9，进货 7.5 × 0.8")
+	}
+	stats, err := f.repo.ListGroupStats(f.ctx, f.agentID, f.start)
+	require.NoError(t, err)
+	i := slices.IndexFunc(stats, func(s service.AgentGroupStats) bool { return s.GroupID == group })
+	require.NotEqual(t, -1, i)
+	require.InDelta(t, 7.5, stats[i].BaseRevenue, 1e-8)
+	require.InDelta(t, 4.5, stats[i].AccountCost, 1e-8, "只记部分替付的真实成本 6 × 75%")
+	totals, err := f.repo.Totals(f.ctx, f.agentID, time.Time{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, totals.Requests, "全额替付不计请求数")
+}
+
+func TestAgentSettle_MonthCardBalanceSplit(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	customer := f.newCustomer(f.agentID)
+	group := f.newGroup(service.Group{RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeSubscription})
+	f.pay(customer, 100, 100, 0, f.start)
+	f.order("month_card", &group, customer, 30, 30, 0, f.start)
+	id := f.insertUsage(customer, group, 10, nil, f.start.Add(time.Hour), service.BillingTypeSubscription)
+	f.exec("UPDATE usage_logs SET account_stats_cost = 5, account_rate_multiplier = 1 WHERE request_id = $1", id)
+	f.cover(id, 1)
+	f.exec(`
+INSERT INTO month_card_allocations (request_id, api_key_id, user_id, group_id, kind, amount_usd, started_at)
+VALUES ($1, $2, $3, $4, 'card', 5, $5), ($1, $2, $3, $4, 'balance', 4, $5)`, id, f.apiKeys[customer], customer, group, f.start)
+	for range 10 {
+		f.settle()
+		f.requireTotals(f.agentID, 34, 27.2)
+		f.requireCredited(customer, 6.8, "月卡销售毛利 6 加余额补扣毛利 0.8")
+	}
+	var requests int64
+	var revenue, base, cost, account, planAccount float64
+	err := scanSingleRow(f.ctx, f.client, `
+SELECT requests, revenue, base_revenue, cost, account_cost, plan_account_cost
+FROM agent_usage_hourly WHERE customer_id = $1`, []any{customer}, &requests, &revenue, &base, &cost, &account, &planAccount)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, requests)
+	require.InDelta(t, 4, revenue, 1e-8, "补扣金额已扣过共享额度")
+	require.InDelta(t, 4, base, 1e-8)
+	require.InDelta(t, 3.2, cost, 1e-8)
+	require.InDelta(t, 2, account, 1e-8)
+	require.InDelta(t, 3, planAccount, 1e-8)
+}
+
+func TestAgentPlans_MonthCardRefundAndFailedIssuance(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	customer := f.newCustomer(f.agentID)
+	group := f.newGroup(service.Group{RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeSubscription})
+	sold := f.order("month_card", &group, customer, 50, 50, 0, f.start)
+	failed := f.order("month_card", &group, customer, 50, 50, 0, f.start)
+	f.refund(failed, "COMPLETED", 50)
+	f.settle()
+	f.requirePlanLedger(sold, []float64{10}, "月卡分账")
+	require.Empty(t, f.ledgerRows(failed), "未发卡、等待全额退款的订单不分账")
+	for _, status := range []string{"REFUNDING", "REFUND_PENDING", "REFUND_FAILED"} {
+		f.refund(sold, status, 50)
+		f.refund(failed, status, 50)
+		f.settle()
+		f.requirePlanLedger(sold, []float64{10}, "退款尚未成功不能冲回")
+		require.Empty(t, f.ledgerRows(failed), "未发卡的订单退款重试时仍然不能入账")
+	}
+	f.refund(sold, "REFUNDED", 50)
+	f.refund(failed, "REFUNDED", 50)
+	for range 10 {
+		f.settle()
+		f.requirePlanLedger(sold, []float64{10, -10}, "全额退款冲回")
+		f.requireCredited(customer, 0, "退款后不计差价")
+		f.requireTotals(f.agentID, 0, 0)
+	}
+}
+
+func TestAgentPlans_MonthCardSaleWindow(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	group := f.newGroup(service.Group{RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeSubscription})
+	f.exec(`
+INSERT INTO month_card_products (group_id, name, price_cny, base_quota_usd, max_members, for_sale, sale_starts_at, sale_ends_at)
+VALUES ($1, 'active', 36, 50, 2, TRUE, NOW(), NULL),
+       ($1, 'later', 36, 50, 2, TRUE, NOW() + INTERVAL '1 day', NULL),
+       ($1, 'ended', 36, 50, 2, TRUE, NULL, NOW()),
+       ($1, 'off', 36, 50, 2, FALSE, NULL, NULL)`, group)
+	plans, err := f.repo.ListPlanPrices(f.ctx, f.agentID)
+	require.NoError(t, err)
+	require.Len(t, plans, 1)
+	require.Equal(t, "active", plans[0].Name)
+	require.Equal(t, "month_card", plans[0].PlanType)
+	require.Equal(t, "CNY", plans[0].Currency)
+	require.Equal(t, 30, plans[0].ValidityDays)
+	require.Equal(t, "day", plans[0].ValidityUnit)
+	require.InDelta(t, 36, plans[0].Price, 1e-8)
+	require.InDelta(t, 0.8, plans[0].CostRate, 1e-8)
+	stats, err := f.repo.ListGroupStats(f.ctx, f.agentID, f.start)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(stats, func(s service.AgentGroupStats) bool { return s.GroupID == group && s.Subscription }))
+}
+
+func TestAgentSettle_EnterpriseAndLegacyCustomers(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	enterprise, early := f.newCustomer(f.agentID), f.newCustomer(f.agentID)
+	group := f.newGroup(service.Group{RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeSubscription})
+	f.exec("UPDATE users SET account_type = 'enterprise' WHERE id = $1", enterprise)
+	f.exec("UPDATE users SET created_at = $2 WHERE id = $1", early, f.start.Add(-time.Hour))
+	markup := 1.3
+	require.NoError(t, f.repo.SetMarkup(f.ctx, f.agentID, nil, &markup))
+	m, err := f.repo.CustomerMarkups(f.ctx, enterprise)
+	require.NoError(t, err)
+	require.Zero(t, m, "企业不加价")
+	m, err = f.repo.CustomerMarkups(f.ctx, early)
+	require.NoError(t, err)
+	require.Equal(t, markup, m.Default, "开通代理前邀请的客户仍按代理倍率计费")
+
+	// 同时覆盖企业转回个人后查询历史订单，快照缺少 account_type 时仍按个人处理。
+	for _, customer := range []int64{enterprise, early} {
+		f.pay(customer, 100, 200, 0, f.start)
+		f.buyPlan(customer, group, 100, 100, 0, f.start)
+		f.order("month_card", &group, customer, 100, 100, 0, f.start)
+		f.exec(`UPDATE payment_orders SET provider_snapshot = '{"account_type":"enterprise"}' WHERE user_id = $1`, customer)
+		f.use(customer, nil, 10, f.start)
+	}
+	f.pay(early, 5, 5, 0, f.start)
+	f.buyPlan(early, group, 10, 10, 0, f.start)
+	f.settle()
+	f.requireTotals(f.agentID, 20, 16)
+	f.requireCredited(enterprise, 0, "企业用量和订单不分账")
+	f.requireCredited(early, 3, "旧套餐入账 2，旧充值本金 5 对应 1")
+	customers, total, err := f.repo.ListCustomers(f.ctx, f.agentID, 1, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, customers, 1)
+	require.Equal(t, early, customers[0].UserID)
+	agent, err := f.repo.Get(f.ctx, f.agentID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, agent.CustomerCount)
+	summaries, err := f.repo.ListAdminSummaries(f.ctx, f.today, f.start)
+	require.NoError(t, err)
+	require.Len(t, summaries, 1)
+	require.EqualValues(t, 1, summaries[0].CustomerCount)
+	rates, err := f.repo.CashRates(f.ctx, f.agentID)
+	require.NoError(t, err)
+	require.Len(t, rates, 1)
+	require.InDelta(t, 1, rates[0].PerCredit, 1e-8)
+}
+
+func TestAgentSettle_PendingBillingRecoveredBeyondLookback(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	customer := f.newCustomer(f.agentID)
+	group := f.newGroup(service.Group{RateMultiplier: 1})
+	subscription := f.newGroup(service.Group{RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeSubscription})
+	f.pay(customer, 100, 100, 0, f.start)
+	f.order("month_card", &subscription, customer, 30, 30, 0, f.start)
+	// 失败的固定价请求和月卡会先记日志，成功重放才落分摊记录并在同一事务删除 pending。
+	covered := f.insertUsage(customer, group, 5, nil, f.start, service.BillingTypeBalance)
+	card := f.insertUsage(customer, subscription, 10, nil, f.start, service.BillingTypeSubscription)
+	for _, id := range []string{covered, card} {
+		f.exec(`INSERT INTO month_card_billing_pending (request_id, api_key_id, user_id, request_fingerprint, command)
+VALUES ($1, $2, $3, 'test', '{}')`, id, f.apiKeys[customer], customer)
+	}
+	f.use(customer, group, 1, f.start.Add(5*time.Hour))
+	for range 2 {
+		f.settle()
+		f.requireTotals(f.agentID, 31, 24.8)
+		f.requireCredited(customer, 6.2, "待扣费的日志不产生毛利")
+	}
+
+	f.cover(covered, 5)
+	f.exec(`INSERT INTO month_card_allocations (request_id, api_key_id, user_id, group_id, kind, amount_usd, started_at)
+VALUES ($1, $2, $3, $4, 'balance', 4, $5)`, card, f.apiKeys[customer], customer, subscription, f.start)
+	f.exec("DELETE FROM month_card_billing_pending WHERE user_id = $1", customer)
+	for range 2 {
+		f.settle()
+		f.requireTotals(f.agentID, 35, 28)
+		f.requireCredited(customer, 7, "超出窗口后全额替付仍不计差价，月卡补扣只入账一次")
+	}
+	require.Zero(t, querySingleInt(t, f.ctx, f.client,
+		"SELECT COUNT(*) FROM agent_usage_hourly WHERE customer_id = $1 AND billing_pending", customer))
+	require.InDelta(t, 3.6, querySingleFloat(t, f.ctx, f.client,
+		"SELECT SUM(plan_account_cost) FROM agent_usage_hourly WHERE customer_id = $1", customer), 1e-8, "补算时套餐真实成本同样按比例更新")
+}
+
+func TestAgentSettle_AccountTypeAtUsageTime(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	customer := f.newCustomer(f.agentID)
+	f.pay(customer, 100, 100, 0, f.start)
+	convert := func(kind string, at time.Time) {
+		t.Helper()
+		f.exec(`INSERT INTO enterprise_conversions(operation_id,user_id,actor_id,account_type,balance_before,balance_after,created_at)
+VALUES ($1,$2,$3,$4,100,100,$5)`, f.unique("change"), customer, f.agentID, kind, at)
+		f.exec("UPDATE users SET account_type = $1 WHERE id = $2", kind, customer)
+	}
+	f.use(customer, nil, 10, f.start)
+	convert("enterprise", f.start.Add(time.Minute))
+	f.use(customer, nil, 20, f.start.Add(2*time.Minute))
+	f.settle()
+	f.requireCredited(customer, 2, "转换前的个人消费应正常入账")
+	convert("personal", f.start.Add(3*time.Minute))
+	f.use(customer, nil, 5, f.start.Add(4*time.Minute))
+	for range 2 {
+		f.settle()
+		f.requireTotals(f.agentID, 15, 12)
+		f.requireCredited(customer, 3, "转回个人后不能补计企业期间的消费")
+	}
+}
+
+func TestAgentCreate_RejectsEnterpriseInviter(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	id := f.newUser()
+	f.exec("UPDATE users SET account_type = 'enterprise' WHERE id = $1", id)
+	require.ErrorIs(t, f.repo.Create(f.ctx, service.AgentCreateInput{UserID: id, CostRate: 0.8}), service.ErrEnterpriseFeature)
+	require.NoError(t, f.repo.Update(f.ctx, f.agentID, agentStatusUpdate(service.AgentStatusDisabled)))
+	f.exec("UPDATE users SET account_type = 'enterprise' WHERE id = $1", f.agentID)
+	require.ErrorIs(t, f.repo.Update(f.ctx, f.agentID, agentStatusUpdate(service.AgentStatusActive)), service.ErrEnterpriseFeature)
+}
+
+func TestAgentSettle_RoundsEachBalanceCharge(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	c := f.newCustomer(f.agentID)
+	f.pay(c, 1, 1, 0, f.start)
+	for range 10 {
+		f.use(c, nil, 0.000078125, f.start)
+	}
+	f.use(c, nil, 0.0000000001, f.start)
+	f.settle()
+	totals, err := f.repo.Totals(f.ctx, f.agentID, time.Time{})
+	require.NoError(t, err)
+	require.EqualValues(t, 10, totals.Requests)
+	require.Equal(t, 0.00078130, totals.Revenue)
+	f.requireCredited(c, 0.00015626, "每笔按钱包精度舍入")
+}
+
+func TestAgentSettle_UnfulfilledOrdersAndUncommittedCacheCharge(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	c := f.newCustomer(f.agentID)
+	group := f.newGroup(service.Group{RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeSubscription})
+	f.pay(c, 10, 10, 0, f.start)
+	f.buyPlan(c, group, 20, 20, 0, f.start)
+	f.exec(`UPDATE payment_orders SET provider_snapshot='{"account_type":"personal","enterprise_unfulfilled_refund":true}',
+status='REFUND_REQUESTED' WHERE user_id=$1`, c)
+	f.use(c, nil, 10, f.start)
+	f.settle()
+	f.requireCredited(c, 0, "账号转换后收到的延迟支付没有发货，不能入账")
+	f.requireTotals(f.agentID, 10, 8)
+
+	f.pay(c, 20, 20, 0, f.start)
+	id := f.insertUsage(c, nil, 5, nil, f.start, service.BillingTypeBalance)
+	cacheID := service.GeminiCachedContentUsageRequestIDPrefix + id
+	f.exec("UPDATE usage_logs SET request_id=$2 WHERE request_id=$1", id, cacheID)
+	f.settle()
+	f.requireCredited(c, 2, "固定费用扣费失败且未写入重试表，不是销售额")
+	f.exec(`INSERT INTO usage_billing_dedup(request_id,api_key_id,request_fingerprint) VALUES ($1,$2,'committed')`, cacheID, f.apiKeys[c])
+	f.settle()
+	f.requireCredited(c, 3, "固定费用扣费成功后入账")
+}
+
+func TestAgentPlans_FirstSettlementDuringRefund(t *testing.T) {
+	f := newAgentFixture(t, 0.8)
+	c := f.newCustomer(f.agentID)
+	group := f.newGroup(service.Group{RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeSubscription})
+	for _, status := range []string{"REFUNDING", "REFUND_PENDING", "REFUND_FAILED"} {
+		order := f.order("month_card", &group, c, 50, 50, 0, f.start)
+		f.exec(`WITH product AS (
+    INSERT INTO month_card_products (group_id,name,price_cny,base_quota_usd,max_members)
+    VALUES ($1,'card',50,100,2) RETURNING id
+)
+INSERT INTO month_card_cards (code,user_id,group_id,order_id,product_id,product_name,group_name,platform,total_quota_usd,starts_at,expires_at)
+SELECT $2,$3,$1,$4,id,'card','group','openai',100,NOW(),NOW()+INTERVAL '720 hours' FROM product`, group, f.unique("card"), c, order)
+		f.refund(order, status, 50)
+		f.settle()
+		f.requirePlanLedger(order, []float64{10}, "已发卡，退款尚未成功")
+		f.refund(order, "REFUNDED", 50)
+		f.settle()
+		f.requirePlanLedger(order, []float64{10, -10}, "退款成功后冲回")
+	}
 }

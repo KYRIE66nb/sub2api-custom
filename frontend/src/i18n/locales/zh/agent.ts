@@ -11,7 +11,7 @@ export default {
     cost: '上级成本',
     profit: '差价',
     margin: '毛利率',
-    planProfit: '其中套餐差价',
+    planProfit: '其中订阅和月卡差价',
     tabs: { overview: '总览', prices: '价格', domain: '域名', brand: '品牌', customers: '客户', ledger: '账单' },
     periods: { today: '今日赚到的差价', month: '本月赚到的差价', total: '累计赚到的差价' },
     balance: {
@@ -22,13 +22,13 @@ export default {
       credited: '累计入账',
       adjusted: '人工调整',
       freezeHint: '差价入账 {days} 天后可以结算。客户退款时，对应的差价会自动冲回。',
-      cashHint: '折算金额按你的客户实际付款（扣除支付手续费）与到账额度的比例估算。',
+      cashHint: '折算金额按客户实付金额（扣除支付手续费）与付费额度的比例估算，赠送额度不计入。',
       uncreditedHint: '另有 {amount} 差价没有入账：客户花的是赠送额度，或对应的充值已退款。',
     },
     trend: { title: '最近 30 天每日差价', empty: '最近 30 天还没有客户消费' },
     promote: {
       title: '推广客户',
-      description: '客户通过下面的链接注册后，按量消费和购买套餐产生的差价都归你。付款走主站收银台。',
+      description: '个人客户通过下面的链接注册后，你可以从按量消费、订阅和月卡订单中赚取差价。付款走主站收银台。',
       inviteLink: '注册链接',
       baseUrl: '客户的 API 地址（Base URL）',
     },
@@ -45,9 +45,9 @@ export default {
       earn: '客户每消费 $1 我赚',
     },
     plans: {
-      title: '订阅套餐',
-      hint: '套餐按主站标价出售，不叠加你的倍率。客户付款后约 5 分钟入账，按主站的充值比例折成平台额度；退款时按比例冲回。',
-      name: '套餐',
+      title: '订阅套餐和月卡',
+      hint: '订阅套餐和月卡都按主站标价出售，不叠加你的倍率。差价按主站的充值比例折成平台额度，付款后约 5 分钟入账。退款时按比例冲回。',
+      name: '商品',
       earn: '每卖一份我赚',
     },
     domain: {

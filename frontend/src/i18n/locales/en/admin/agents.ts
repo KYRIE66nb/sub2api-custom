@@ -37,7 +37,7 @@ export default {
     },
     rates: {
       title: 'Cost rates for {email}',
-      hint: 'Cost price = main site price × cost rate; plans use the rate of their group. Changes only affect later usage and plan orders; past statements stay the same. Actual cost looks low for plans that were just sold, because little of them has been used yet.',
+      hint: 'Cost price = main site price × cost rate. Subscriptions and month cards use their group rate. Changes only affect later usage and plan orders; past statements stay the same. Actual cost looks low for plans that were just sold, because little of them has been used yet.',
       defaultRate: 'Default rate (%)',
       group: 'Group',
       groupRate: 'Cost rate for {group} (%)',
@@ -45,7 +45,7 @@ export default {
       accountCost: 'Actual cost vs. main site price (30 days)',
       belowCost: 'Below actual cost',
       markup: 'Agent markup',
-      plan: 'Subscription plan',
+      plan: 'Subscription group',
     },
     domainTarget: {
       title: 'DNS target',

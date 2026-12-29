@@ -11,7 +11,7 @@ export default {
     cost: 'Upstream cost',
     profit: 'Margin',
     margin: 'Margin rate',
-    planProfit: 'Of which plans',
+    planProfit: 'From plans and month cards',
     tabs: { overview: 'Overview', prices: 'Prices', domain: 'Domain', brand: 'Branding', customers: 'Customers', ledger: 'Statements' },
     periods: { today: 'Margin earned today', month: 'Margin earned this month', total: 'Total margin earned' },
     balance: {
@@ -22,13 +22,13 @@ export default {
       credited: 'Total credited',
       adjusted: 'Adjustments',
       freezeHint: 'Margin becomes available {days} days after it is credited. It is reversed automatically when a customer is refunded.',
-      cashHint: 'Converted amounts are estimated from what your customers paid (net of payment fees) per credit received.',
+      cashHint: 'Estimates use the amount customers paid after fees per credit purchased. Bonus credits are excluded.',
       uncreditedHint: 'Another {amount} of margin was not credited because customers spent bonus credit or the top-up was refunded.',
     },
     trend: { title: 'Daily margin, last 30 days', empty: 'No customer usage in the last 30 days' },
     promote: {
       title: 'Invite customers',
-      description: 'You earn the margin on usage and plan purchases by customers who sign up through this link. Payments go through the main site checkout.',
+      description: 'You earn a margin on usage, subscriptions and month cards when personal accounts sign up through this link. Payments go through the main site checkout.',
       inviteLink: 'Sign-up link',
       baseUrl: 'API base URL for customers',
     },
@@ -45,9 +45,9 @@ export default {
       earn: 'Earned per $1 spent',
     },
     plans: {
-      title: 'Subscription plans',
-      hint: 'Plans sell at the main site price without your markup. The margin is credited about 5 minutes after payment, converted to platform credit at the main site top-up rate, and reversed proportionally on refunds.',
-      name: 'Plan',
+      title: 'Subscription plans and month cards',
+      hint: 'Subscriptions and month cards sell at the main site price without your markup. The margin is credited about 5 minutes after payment, converted to platform credit at the main site top-up rate, and reversed proportionally on refunds.',
+      name: 'Product',
       earn: 'Earned per sale',
     },
     domain: {
