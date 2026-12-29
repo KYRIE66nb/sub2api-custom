@@ -377,6 +377,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		HomeContent:                            settings[SettingKeyHomeContent],
 		CompactHomeEnabled:                     settings[SettingKeyCompactHomeEnabled] == "true",
 		HolidayTheme:                           NormalizeHolidayTheme(settings[SettingKeyHolidayTheme]),
+		HolidayThemeSchedule:                   parseHolidayThemeSchedule(settings[SettingKeyHolidayThemeSchedule]),
 		HideCcsImportButton:                    settings[SettingKeyHideCcsImportButton] == "true",
 		CcsCodexDefaultModel:                   settings[SettingKeyCcsCodexDefaultModel],
 		CcsGrokDefaultModel:                    settings[SettingKeyCcsGrokDefaultModel],

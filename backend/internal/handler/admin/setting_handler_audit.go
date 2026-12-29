@@ -344,6 +344,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.HolidayTheme != after.HolidayTheme {
 		changed = append(changed, service.SettingKeyHolidayTheme)
 	}
+	if !before.HolidayThemeSchedule.Equal(after.HolidayThemeSchedule) {
+		changed = append(changed, service.SettingKeyHolidayThemeSchedule)
+	}
 	if before.HideCcsImportButton != after.HideCcsImportButton {
 		changed = append(changed, "hide_ccs_import_button")
 	}

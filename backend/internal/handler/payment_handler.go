@@ -32,6 +32,24 @@ func NewPaymentHandler(paymentService *service.PaymentService, configService *se
 	}
 }
 
+func (h *PaymentHandler) CurrentEnterpriseReward(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	if subject.AccountType != service.AccountTypeEnterprise {
+		response.Success(c, gin.H{"campaign": nil})
+		return
+	}
+	campaign, err := h.paymentService.CurrentEnterpriseReward(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"campaign": campaign})
+}
+
 // GetPaymentConfig returns the payment system configuration.
 // GET /api/v1/payment/config
 func (h *PaymentHandler) GetPaymentConfig(c *gin.Context) {

@@ -98,6 +98,23 @@ describe('App support ticket unread lifecycle', () => {
     })
   })
 
+  it('refreshes newly scheduled themes for long-lived tabs and stops polling on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    mocks.app.publicSettingsLoaded = true
+    const wrapper = mount(App, { global: { stubs: { Toast: true, NavigationProgress: true, AdminComplianceDialog: true, AnnouncementPopup: true } } })
+    try {
+      await flushPromises()
+      mocks.app.fetchPublicSettings.mockClear()
+      vi.advanceTimersByTime(10 * 60_000)
+      expect(mocks.app.fetchPublicSettings).toHaveBeenCalledWith(true)
+      wrapper.unmount()
+      vi.advanceTimersByTime(10 * 60_000)
+      expect(mocks.app.fetchPublicSettings).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('never starts subscription or month-card polling for an enterprise login', async () => {
     mocks.auth.isEnterprise = true
     mocks.auth.isAdmin = false

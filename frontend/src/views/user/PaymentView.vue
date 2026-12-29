@@ -48,6 +48,27 @@
               <p class="text-xs font-medium text-gray-400 dark:text-gray-500">{{ t('payment.rechargeAccount') }}</p>
               <p class="mt-1 text-base font-semibold text-gray-900 dark:text-white">{{ user?.username || '' }}</p>
               <p class="mt-0.5 text-sm font-medium text-green-600 dark:text-green-400">{{ t('payment.currentBalance') }}: {{ user?.balance?.toFixed(2) || '0.00' }}</p>
+              <section v-if="activeReward" class="mt-4 space-y-2 border-t border-gray-100 pt-4 dark:border-dark-700" data-testid="enterprise-reward-progress">
+                <div class="flex flex-wrap items-baseline justify-between gap-1">
+                  <h2 class="break-all text-sm font-semibold text-gray-900 dark:text-white">{{ activeReward.name }}</h2>
+                  <span class="text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('enterprisePayment.deadline', { time: toBeijingDateTimeLocal(activeReward.ends_at).replace('T', ' ') }) }}
+                  </span>
+                </div>
+                <p class="text-sm text-primary-600 dark:text-primary-400">
+                  {{ t('enterprisePayment.rewards.rule', {
+                    threshold: formatRechargeBonusNumber(Number(activeReward.threshold)),
+                    reward: formatRechargeBonusNumber(Number(activeReward.reward)),
+                    cap: formatRechargeBonusNumber(Number(activeReward.cap))
+                  }) }}
+                </p>
+                <div class="flex flex-wrap justify-between gap-2 text-sm tabular-nums">
+                  <span>{{ t('enterprisePayment.principal') }}: ${{ Number(activeReward.principal).toFixed(2) }}</span>
+                  <span>{{ t('enterprisePayment.earned') }}: ${{ Number(activeReward.earned).toFixed(2) }}</span>
+                </div>
+                <progress class="block h-1.5 w-full accent-primary-500" :aria-label="t('enterprisePayment.earned')" :value="activeReward.earned" :max="activeReward.cap" />
+                <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('enterprisePayment.creditedBasis') }}</p>
+              </section>
             </div>
             <div v-if="enabledMethods.length === 0" class="card py-16 text-center">
               <p class="text-gray-500 dark:text-gray-400">{{ t('payment.notAvailable') }}</p>
@@ -413,6 +434,8 @@ import { useSubscriptionStore } from '@/stores/subscriptions'
 import { useAppStore } from '@/stores'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { paymentAPI } from '@/api/payment'
+import { toBeijingDateTimeLocal } from '@/utils/beijingDateTime'
+import type { EnterpriseRewardProgress } from '@/types/payment'
 import { userGroupsAPI } from '@/api/groups'
 import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'
@@ -804,6 +827,27 @@ const emptyCheckout = (): CheckoutInfoResponse => ({
   recharge_bonus_tiers: [], recharge_bonus_mode: 'bonus', recharge_bonus_notice: '',
 })
 const checkout = ref<CheckoutInfoResponse>(emptyCheckout())
+
+// The campaign is settled separately; it is not part of the current order's quote.
+const reward = ref<EnterpriseRewardProgress | null>(null)
+const activeReward = computed(() => {
+  const item = reward.value
+  if (!item || !isEnterprise.value) return null
+  const now = temporaryRateNow.value.getTime()
+  return Date.parse(item.starts_at) <= now && now < Date.parse(item.ends_at) ? item : null
+})
+watch([() => isEnterprise.value ? user.value?.id : null, checkoutReady, paymentPhase], async ([id, ready, phase], _, onCleanup) => {
+  reward.value = null
+  if (!id || !ready || phase !== 'select' || checkout.value.balance_disabled) return
+  let stale = false
+  onCleanup(() => { stale = true })
+  try {
+    const { data } = await paymentAPI.getCurrentEnterpriseReward()
+    if (!stale) reward.value = data.campaign
+  } catch {
+    // A progress lookup must never interrupt checkout.
+  }
+}, { flush: 'sync' })
 
 const subscriptionEnabled = computed(() => !isEnterprise.value && resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.subscription))
 

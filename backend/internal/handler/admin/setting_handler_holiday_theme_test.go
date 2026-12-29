@@ -53,3 +53,39 @@ func TestDiffSettingsIncludesHolidayTheme(t *testing.T) {
 	)
 	require.Contains(t, changed, service.SettingKeyHolidayTheme)
 }
+
+func TestUpdateSettingsHolidayThemeSchedule(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{"holiday_theme": "default"})
+	plan := map[string]any{
+		"theme": "new_year", "starts_at": "2027-01-01T00:00:00+08:00", "ends_at": "2027-01-04T00:00:00+08:00",
+	}
+	const key = "holiday_theme_schedule"
+	rec := doUpdateSettings(t, h, map[string]any{key: plan}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	saved := repo.values[key]
+	require.NotEmpty(t, saved)
+	var payload struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+	require.Equal(t, plan, payload.Data[key])
+	require.Equal(t, "default", payload.Data["holiday_theme"])
+
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Other setting"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, saved, repo.values[key])
+	for _, invalid := range []map[string]any{
+		{"theme": "new_year"},
+		{"theme": "invalid", "starts_at": plan["starts_at"], "ends_at": plan["ends_at"]},
+		{"theme": "new_year", "starts_at": plan["ends_at"], "ends_at": plan["starts_at"]},
+		{"theme": "new_year", "starts_at": plan["starts_at"], "ends_at": plan["starts_at"]},
+		{"theme": "new_year", "starts_at": "2027-01-01T00:00:00", "ends_at": plan["ends_at"]},
+	} {
+		rec = doUpdateSettings(t, h, map[string]any{key: invalid}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code, invalid)
+		require.Equal(t, saved, repo.values[key])
+	}
+	rec = doUpdateSettings(t, h, map[string]any{key: nil}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, repo.values[key])
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/gin-gonic/gin"
@@ -969,6 +970,14 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 
 // Tests for HTMLCache
 func TestHTMLCache(t *testing.T) {
+	t.Run("timed_settings_expire_without_a_write", func(t *testing.T) {
+		cache := NewHTMLCache()
+		html := []byte("scheduled")
+		cache.setUntil(html, nil, time.Now().Add(-time.Second))
+		require.Nil(t, cache.Get())
+		cache.setUntil(html, nil, time.Now().Add(time.Hour))
+		require.NotNil(t, cache.Get())
+	})
 	t.Run("new_cache_returns_nil", func(t *testing.T) {
 		cache := NewHTMLCache()
 		assert.Nil(t, cache.Get())

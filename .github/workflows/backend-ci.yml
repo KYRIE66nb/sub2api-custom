@@ -78,6 +78,8 @@ jobs:
           go version | grep -q 'go1.27.5'
       - name: Unit tests
         working-directory: backend
+        env:
+          MONTHCARD_PAYMENT_TEST_DSN: postgres://monthcard_test:isolated-test-password@127.0.0.1:55439/monthcard_test?sslmode=disable
         run: make test-unit
       - name: Integration tests
         working-directory: backend

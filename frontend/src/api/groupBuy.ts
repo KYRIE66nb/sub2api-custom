@@ -16,7 +16,7 @@ import type {
   GroupBuyTeam,
   MonthCard
 } from '@/types/groupBuy'
-import type { GiftCardConfig, GiftCardPreview, GiftCardIssue, GiftCardBatch } from '@/types/groupBuy'
+import type { GiftCardConfig, GiftCardPreview, GiftCardIssue, GiftCardBatch, GiftScheduleConfig, GiftSchedule } from '@/types/groupBuy'
 
 export const groupBuyAPI = {
   async announcement() {
@@ -68,6 +68,18 @@ export const groupBuyAPI = {
   }
 }
 export const adminGroupBuyAPI = {
+  async previewGiftSchedule(config: GiftScheduleConfig) {
+    return (await apiClient.post<GiftCardPreview>('/admin/group-buy/gift-schedules/preview', config)).data
+  },
+  async createGiftSchedule(request: GiftCardIssue & GiftScheduleConfig) {
+    return (await apiClient.post<GiftSchedule>('/admin/group-buy/gift-schedules', request)).data
+  },
+  async giftSchedules(page = 1) {
+    return (await apiClient.get<PaginatedResponse<GiftSchedule>>('/admin/group-buy/gift-schedules', { params: { page } })).data
+  },
+  async cancelGiftSchedule(id: number) {
+    return (await apiClient.post<{ id: number }>(`/admin/group-buy/gift-schedules/${id}/cancel`)).data
+  },
   async previewGift(config: GiftCardConfig) {
     return (await apiClient.post<GiftCardPreview>('/admin/group-buy/gifts/preview', config)).data
   },

@@ -160,6 +160,7 @@ type SystemSettings struct {
 	HomeContent                 string
 	CompactHomeEnabled          bool
 	HolidayTheme                string
+	HolidayThemeSchedule        *HolidayThemeSchedule
 	HideCcsImportButton         bool
 	CcsCodexDefaultModel        string
 	CcsGrokDefaultModel         string
@@ -377,6 +378,7 @@ type PublicSettings struct {
 	HomeContent                         string
 	CompactHomeEnabled                  bool
 	HolidayTheme                        string
+	HolidayThemeSchedule                *PublicHolidayThemeSchedule
 	HideCcsImportButton                 bool
 	CcsCodexDefaultModel                string
 	CcsGrokDefaultModel                 string

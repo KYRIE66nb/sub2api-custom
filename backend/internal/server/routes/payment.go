@@ -35,6 +35,7 @@ func RegisterPaymentRoutes(
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
 	redisClient *redis.Client,
+	stepUp ...middleware.StepUpAuthMiddleware,
 ) {
 	if h := paymentHandler.GroupBuy; h != nil {
 		groupBuy := v1.Group("/group-buy")
@@ -85,6 +86,10 @@ func RegisterPaymentRoutes(
 		adminGroupBuy.GET("/gifts", h.GiftBatches)
 		adminGroupBuy.GET("/gifts/:batch_id/cards", h.GiftCards)
 		adminGroupBuy.GET("/gifts/:batch_id/cards/:card_id/allocations", h.GiftAllocations)
+		adminGroupBuy.POST("/gift-schedules/preview", h.PreviewGiftSchedule)
+		adminGroupBuy.POST("/gift-schedules", adminSensitiveAction(stepUp), h.CreateGiftSchedule)
+		adminGroupBuy.GET("/gift-schedules", h.GiftSchedules)
+		adminGroupBuy.POST("/gift-schedules/:schedule_id/cancel", adminSensitiveAction(stepUp), h.CancelGiftSchedule)
 	}
 	// --- User-facing payment endpoints (authenticated) ---
 	authenticated := v1.Group("/payment")
@@ -95,6 +100,7 @@ func RegisterPaymentRoutes(
 	{
 		authenticated.GET("/config", paymentHandler.GetPaymentConfig)
 		authenticated.GET("/checkout-info", paymentHandler.GetCheckoutInfo)
+		authenticated.GET("/enterprise-rewards/current", paymentHandler.CurrentEnterpriseReward)
 		authenticated.GET("/plans", paymentHandler.GetPlans)
 		authenticated.GET("/limits", paymentHandler.GetLimits)
 
@@ -151,6 +157,9 @@ func RegisterPaymentRoutes(
 		// Config
 		adminGroup.GET("/config", adminPaymentHandler.GetConfig)
 		adminGroup.PUT("/config", adminPaymentHandler.UpdateConfig)
+		adminGroup.GET("/enterprise-rewards", adminPaymentHandler.ListEnterpriseRewards)
+		adminGroup.POST("/enterprise-rewards", adminSensitiveAction(stepUp), adminPaymentHandler.CreateEnterpriseReward)
+		adminGroup.POST("/enterprise-rewards/:id/stop", adminSensitiveAction(stepUp), adminPaymentHandler.StopEnterpriseReward)
 
 		// Orders
 		adminOrders := adminGroup.Group("/orders")

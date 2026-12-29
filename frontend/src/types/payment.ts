@@ -31,6 +31,20 @@ export interface RechargeBonusTier {
   bonus_percent: number
 }
 
+export interface EnterpriseRewardPlan {
+  name: string
+  starts_at: string
+  ends_at: string
+  threshold: number
+  reward: number
+  cap: number
+}
+
+export interface EnterpriseRewardProgress extends EnterpriseRewardPlan {
+  principal: number
+  earned: number
+}
+
 export interface PaymentConfig {
   payment_enabled: boolean
   min_amount: number

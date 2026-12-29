@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
 import { computed, onMounted, onBeforeUnmount, provide, readonly, watch } from 'vue'
+import { useEventListener, useIntervalFn } from '@vueuse/core'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
@@ -28,6 +29,19 @@ const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
 const supportTicketStore = useSupportTicketStore()
+
+// Tabs opened before an administrator added or cancelled a schedule also
+// need to learn the new window. Known boundaries use exact local timers.
+const settingsRefreshPeriod = 10 * 60_000
+let lastSettingsRefresh = Date.now()
+function refreshSettingsIfStale() {
+  if (document.hidden || !appStore.publicSettingsLoaded || appStore.publicSettingsLoading) return
+  if (Date.now() - lastSettingsRefresh < settingsRefreshPeriod) return
+  lastSettingsRefresh = Date.now()
+  void appStore.fetchPublicSettings(true)
+}
+useIntervalFn(refreshSettingsIfStale, settingsRefreshPeriod)
+useEventListener(document, 'visibilitychange', refreshSettingsIfStale)
 
 function updateDocumentTitle() {
   const customMenuItems = [

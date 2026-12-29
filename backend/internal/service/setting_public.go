@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
@@ -200,6 +201,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyHomeContent,
 		SettingKeyCompactHomeEnabled,
 		SettingKeyHolidayTheme,
+		SettingKeyHolidayThemeSchedule,
 		SettingKeyHideCcsImportButton,
 		SettingKeyCcsCodexDefaultModel,
 		SettingKeyCcsGrokDefaultModel,
@@ -322,6 +324,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		balanceLowNotifyThreshold = v
 	}
 
+	holidayTheme, holidaySchedule := publicHolidayTheme(settings, time.Now())
 	return &PublicSettings{
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
 		EmailVerifyEnabled:                  emailVerifyEnabled,
@@ -355,7 +358,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		DocURL:                              settings[SettingKeyDocURL],
 		HomeContent:                         settings[SettingKeyHomeContent],
 		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",
-		HolidayTheme:                        NormalizeHolidayTheme(settings[SettingKeyHolidayTheme]),
+		HolidayTheme:                        holidayTheme,
+		HolidayThemeSchedule:                holidaySchedule,
 		HideCcsImportButton:                 settings[SettingKeyHideCcsImportButton] == "true",
 		CcsCodexDefaultModel:                settings[SettingKeyCcsCodexDefaultModel],
 		CcsGrokDefaultModel:                 settings[SettingKeyCcsGrokDefaultModel],
@@ -653,6 +657,8 @@ type PublicSettingsInjectionPayload struct {
 	PaymentEnabled                      bool                     `json:"payment_enabled"`
 	PaymentBalanceDisabled              bool                     `json:"payment_balance_disabled"`
 	Version                             string                   `json:"version"`
+
+	HolidayThemeSchedule *PublicHolidayThemeSchedule `json:"holiday_theme_schedule,omitempty"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用
 	ServerTimezone              string  `json:"server_timezone"`
 	ServerUTCOffset             string  `json:"server_utc_offset"`
@@ -734,6 +740,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HolidayTheme:                        settings.HolidayTheme,
+		HolidayThemeSchedule:                settings.HolidayThemeSchedule,
 		HideCcsImportButton:                 settings.HideCcsImportButton,
 		CcsCodexDefaultModel:                settings.CcsCodexDefaultModel,
 		CcsGrokDefaultModel:                 settings.CcsGrokDefaultModel,

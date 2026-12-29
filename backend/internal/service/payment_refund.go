@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/shopspring/decimal"
 )
 
 // --- Refund Flow ---
@@ -166,6 +167,13 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if u.Balance < o.Amount {
 		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
 	}
+	reversal, _, err := s.enterpriseRewardRefundPreview(ctx, o, o.Amount)
+	if err != nil {
+		return err
+	}
+	if reversal.IsPositive() && decimal.NewFromFloat(u.Balance).LessThan(decimal.NewFromFloat(o.Amount).Add(reversal)) {
+		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "余额不足以同时退还本金并收回企业活动赠金")
+	}
 	nr := strings.TrimSpace(reason)
 	now := time.Now()
 	by := fmt.Sprintf("%d", uid)
@@ -259,6 +267,15 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	}
 	if o.OrderType == payment.OrderTypeMonthCard {
 		return p, nil, nil
+	}
+	if !force {
+		reversal, participated, err := s.enterpriseRewardRefundPreview(ctx, o, amt)
+		if err != nil {
+			return nil, nil, err
+		}
+		if participated {
+			return nil, &RefundResult{RequireForce: true, Warning: fmt.Sprintf("本订单参与了企业充值满赠，退款成功后将按届时累计本金重新计算，当前预计另收回 %s USD 赠金。即使不扣本金仍会收回赠金，余额不足可能产生欠款。请核对后确认。", reversal.StringFixed(2))}, nil
+		}
 	}
 	if deduct {
 		if er := s.prepDeduct(ctx, o, p, force); er != nil {
@@ -596,13 +613,18 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 	if err != nil {
 		return nil, err
 	}
+	rewardDelta, err := reconcileEnterpriseReward(txCtx, tx.Client(), p.Order, true)
+	if err != nil {
+		return nil, fmt.Errorf("reverse enterprise recharge reward: %w", err)
+	}
 	if err := recordManualRefundTx(txCtx, tx.Client(), p); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit refund finalization: %w", err)
 	}
-	if !p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
+	result.RewardReversed = rewardDelta.Neg().InexactFloat64()
+	if !rewardDelta.IsZero() || (!p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0) {
 		s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
 	}
 	return result, nil

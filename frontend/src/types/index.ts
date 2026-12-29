@@ -230,6 +230,12 @@ export interface LoginAgreementDocument {
   content_md: string
 }
 
+export interface HolidayThemeSchedule {
+  theme: 'christmas' | 'new_year'
+  starts_at: string
+  ends_at: string
+}
+
 export interface PublicSettings {
   registration_enabled: boolean
   email_verify_enabled: boolean
@@ -265,6 +271,7 @@ export interface PublicSettings {
   home_content: string
   compact_home_enabled: boolean
   holiday_theme?: 'default' | 'christmas' | 'new_year'
+  holiday_theme_schedule?: HolidayThemeSchedule & { base_theme: 'default' | 'christmas' | 'new_year' }
   hide_ccs_import_button: boolean
   payment_enabled: boolean
   risk_control_enabled: boolean

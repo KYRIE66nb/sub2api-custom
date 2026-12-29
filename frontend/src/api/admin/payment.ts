@@ -6,6 +6,7 @@
 import { apiClient } from '../client'
 import type {
   DashboardStats,
+  EnterpriseRewardPlan,
   PaymentOrder,
   PaymentChannel,
   SubscriptionPlan,
@@ -56,6 +57,14 @@ export interface UpdatePaymentConfigRequest {
   help_text?: string
 }
 
+export interface EnterpriseRewardCampaign extends EnterpriseRewardPlan {
+  id: number
+  status: 'scheduled' | 'active' | 'ended' | 'stopped'
+  stopped_at?: string | null
+  rewarded_users: number
+  net_reward: number
+}
+
 export interface ConfirmMonthCardRefundRequest {
   reference: string
   confirmed: true
@@ -88,6 +97,18 @@ export const adminPaymentAPI = {
   /** Update payment configuration */
   updateConfig(data: UpdatePaymentConfigRequest) {
     return apiClient.put('/admin/payment/config', data)
+  },
+
+  getEnterpriseRewards() {
+    return apiClient.get<{ items: EnterpriseRewardCampaign[] }>('/admin/payment/enterprise-rewards')
+  },
+
+  createEnterpriseReward(plan: EnterpriseRewardPlan) {
+    return apiClient.post<EnterpriseRewardCampaign>('/admin/payment/enterprise-rewards', plan)
+  },
+
+  stopEnterpriseReward(id: number) {
+    return apiClient.post<EnterpriseRewardCampaign>(`/admin/payment/enterprise-rewards/${id}/stop`)
   },
 
   // ==================== Dashboard ====================

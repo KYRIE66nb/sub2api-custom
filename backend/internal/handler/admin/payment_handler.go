@@ -6,6 +6,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,56 @@ func NewPaymentHandler(paymentService *service.PaymentService, configService *se
 		paymentService: paymentService,
 		configService:  configService,
 	}
+}
+
+func (h *PaymentHandler) ListEnterpriseRewards(c *gin.Context) {
+	items, err := h.paymentService.ListEnterpriseRewards(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": items})
+}
+
+func (h *PaymentHandler) CreateEnterpriseReward(c *gin.Context) {
+	actor, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || actor.UserID <= 0 {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	var req service.EnterpriseRewardPlan
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请检查活动时间及金额格式")
+		return
+	}
+	middleware.SetAuditAction(c, "admin.enterprise_reward.create")
+	campaign, err := h.paymentService.CreateEnterpriseReward(c.Request.Context(), actor.UserID, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	middleware.SetAuditExtra(c, map[string]any{"campaign_id": campaign.ID, "starts_at": campaign.StartsAt, "ends_at": campaign.EndsAt, "threshold": campaign.Threshold, "reward": campaign.Reward, "cap": campaign.Cap})
+	response.Success(c, campaign)
+}
+
+func (h *PaymentHandler) StopEnterpriseReward(c *gin.Context) {
+	actor, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || actor.UserID <= 0 {
+		response.Unauthorized(c, "未认证")
+		return
+	}
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	middleware.SetAuditAction(c, "admin.enterprise_reward.stop")
+	middleware.SetAuditExtra(c, map[string]any{"campaign_id": id})
+	campaign, err := h.paymentService.StopEnterpriseReward(c.Request.Context(), actor.UserID, id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, campaign)
 }
 
 // --- Dashboard ---

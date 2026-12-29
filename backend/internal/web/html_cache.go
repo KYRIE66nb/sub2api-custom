@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"sync"
+	"time"
 )
 
 // HTMLCache manages the cached index.html with injected settings
@@ -13,6 +14,7 @@ type HTMLCache struct {
 	mu              sync.RWMutex
 	cachedHTML      []byte
 	etag            string
+	expiresAt       time.Time
 	baseHTMLHash    string // Hash of the original index.html (immutable after build)
 	settingsVersion uint64 // Incremented when settings change
 }
@@ -52,7 +54,7 @@ func (c *HTMLCache) Get() *CachedHTML {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	if c.cachedHTML == nil {
+	if c.cachedHTML == nil || (!c.expiresAt.IsZero() && !time.Now().Before(c.expiresAt)) {
 		return nil
 	}
 	return &CachedHTML{
@@ -63,9 +65,14 @@ func (c *HTMLCache) Get() *CachedHTML {
 
 // Set updates the cache with new rendered HTML
 func (c *HTMLCache) Set(html []byte, settingsJSON []byte) {
+	c.setUntil(html, settingsJSON, time.Time{})
+}
+
+func (c *HTMLCache) setUntil(html []byte, settingsJSON []byte, expiresAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.expiresAt = expiresAt
 	c.cachedHTML = html
 	c.etag = c.generateETag(settingsJSON)
 }

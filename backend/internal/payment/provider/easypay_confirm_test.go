@@ -289,6 +289,56 @@ func TestEasyPayNotifyAllowsFreeTextNameOnly(t *testing.T) {
 	}
 }
 
+func TestEasyPayConfirmNotificationFillsVerifiedPaymentTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		body     string
+		metadata map[string]string
+		want     string
+		wantErr  bool
+	}{
+		{
+			name:     "late callback without endtime retains the pre-midnight payment",
+			body:     `{"code":1,"status":1,"money":"10.00","out_trade_no":"sub2_ORDER1","endtime":"2026-12-31 23:59:59"}`,
+			metadata: map[string]string{"pid": "1001"},
+			want:     "2026-12-31 23:59:59",
+		},
+		{
+			name: "nil metadata with nested payment time",
+			body: `{"code":1,"data":{"status":1,"money":"10.00","endtime":"2026-12-31T16:00:00Z"}}`,
+			want: "2026-12-31T16:00:00Z",
+		},
+		{
+			name:     "signed callback time wins over query",
+			body:     `{"code":1,"status":1,"money":"10.00","endtime":"2027-01-04 00:00:00"}`,
+			metadata: map[string]string{"pid": "1001", "paid_at": "2027-01-03 23:59:59"},
+			want:     "2027-01-03 23:59:59",
+		},
+		{
+			name:    "conflicting trade does not supply a time",
+			body:    `{"code":1,"status":1,"trade_no":"other","money":"10.00","endtime":"2027-01-01 00:00:00"}`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, calls := newConfirmTestEasyPay(t, tc.body, http.StatusOK)
+			n := confirmTestNotification()
+			n.Metadata = tc.metadata
+			err := provider.ConfirmNotification(t.Context(), n)
+			if (err != nil) != tc.wantErr || calls.Load() != 1 {
+				t.Fatalf("ConfirmNotification err = %v, calls = %d", err, calls.Load())
+			}
+			if got := n.Metadata["paid_at"]; got != tc.want {
+				t.Fatalf("paid_at = %q, want %q", got, tc.want)
+			}
+			if tc.metadata != nil && n.Metadata["pid"] != "1001" {
+				t.Fatal("confirmation dropped the original merchant metadata")
+			}
+		})
+	}
+}
+
 func TestEasyPayConfirmedNotificationPreservesSignedPaymentTime(t *testing.T) {
 	t.Parallel()
 	provider, calls := newConfirmTestEasyPay(t, `{"code":1,"out_trade_no":"sub2_ORDER1","trade_no":"2026101600001","money":"10.00","status":"1"}`, http.StatusOK)

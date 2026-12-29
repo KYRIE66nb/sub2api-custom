@@ -28,6 +28,7 @@ const showError = vi.hoisted(() => vi.fn())
 const showInfo = vi.hoisted(() => vi.fn())
 const showWarning = vi.hoisted(() => vi.fn())
 const getCheckoutInfo = vi.hoisted(() => vi.fn())
+const getCurrentEnterpriseReward = vi.hoisted(() => vi.fn())
 const groupBuyProducts = vi.hoisted(() => vi.fn())
 const groupBuyTeam = vi.hoisted(() => vi.fn())
 const getMonthCardRules = vi.hoisted(() => vi.fn().mockResolvedValue({ documents: [] }))
@@ -96,6 +97,7 @@ vi.mock('@/stores', () => ({
 vi.mock('@/api/payment', () => ({
   paymentAPI: {
     getCheckoutInfo,
+    getCurrentEnterpriseReward,
   },
 }))
 
@@ -184,10 +186,66 @@ describe('PaymentView enterprise account', () => {
     showInfo.mockReset()
     showWarning.mockReset()
     getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture())
+    getCurrentEnterpriseReward.mockReset().mockResolvedValue({ data: { campaign: null } })
     groupBuyProducts.mockReset().mockResolvedValue([])
     groupBuyTeam.mockReset()
     window.localStorage.clear()
     ;(window as Window & { WeixinJSBridge?: unknown }).WeixinJSBridge = undefined
+  })
+
+  it('shows settled campaign progress separately and leaves this top-up quote unchanged', async () => {
+    isEnterprise.mockReturnValue(true)
+    getCurrentEnterpriseReward.mockResolvedValue({ data: { campaign: {
+      name: 'Enterprise holiday', starts_at: new Date(Date.now() - 86400000).toISOString(),
+      ends_at: new Date(Date.now() + 86400000).toISOString(), threshold: 1000, reward: 100, cap: 1000,
+      principal: 1800, earned: 100
+    } } })
+    const wrapper = await mountPaymentView()
+    const progress = wrapper.get('[data-testid="enterprise-reward-progress"]')
+    expect(progress.text()).toContain('Enterprise holiday')
+    expect(progress.text()).toContain('$1800.00')
+    expect(progress.text()).toContain('$100.00')
+    expect(progress.get('progress').attributes('value')).toBe('100')
+    expect(progress.get('progress').attributes('max')).toBe('1000')
+    wrapper.findComponent(AmountInput).vm.$emit('update:modelValue', 200)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="recharge-credited-row"]').text()).toContain('$200.00')
+    expect(wrapper.find('[data-testid="recharge-bonus-row"]').exists()).toBe(false)
+    expect(getCurrentEnterpriseReward).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('does not request enterprise progress for personal users or block on lookup errors', async () => {
+    isEnterprise.mockReturnValue(false)
+    getCurrentEnterpriseReward.mockRejectedValue(new Error('offline'))
+    const wrapper = await mountPaymentView()
+    expect(getCurrentEnterpriseReward).not.toHaveBeenCalled()
+    authIdentity.enterprise = true
+    await flushPromises()
+    expect(getCurrentEnterpriseReward).toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="enterprise-reward-progress"]').exists()).toBe(false)
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(true)
+    expect(showError).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('ignores a late campaign response from a previous account while checkout is available', async () => {
+    isEnterprise.mockReturnValue(true)
+    let resolve!: (response: unknown) => void
+    getCurrentEnterpriseReward.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const wrapper = await mountPaymentView()
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(true)
+    authIdentity.user = { ...authIdentity.user, id: 2 }
+    await flushPromises()
+    resolve({ data: { campaign: {
+      name: 'Private progress', starts_at: new Date(Date.now() - 86400000).toISOString(),
+      ends_at: new Date(Date.now() + 86400000).toISOString(), threshold: 1000, reward: 100, cap: 1000,
+      principal: 9000, earned: 900
+    } } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="enterprise-reward-progress"]').exists()).toBe(false)
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it('pins the recharge tab and hides subscription/plan UI for enterprise users', async () => {

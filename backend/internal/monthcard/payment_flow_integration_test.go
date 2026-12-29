@@ -55,6 +55,84 @@ func paymentFlowDB(t *testing.T) (*sql.DB, *dbent.Client) {
 	return db, client
 }
 
+// Exercise the real payment/redeem repositories and refund transport, not just
+// the reward calculation. The gateway is local and never contacts a provider.
+func TestEnterpriseRewardPaymentAndRefund(t *testing.T) {
+	db, client := paymentFlowDB(t)
+	ctx := t.Context()
+	users := repository.NewUserRepository(client, db)
+	redeem := service.NewRedeemService(repository.NewRedeemCodeRepository(client), users, nil, nil, nil, client, nil, nil)
+	svc := service.NewPaymentService(client, payment.NewRegistry(), payment.NewDefaultLoadBalancer(client, nil), redeem, nil, nil, users, nil, nil)
+	u, err := client.User.Create().SetEmail("enterprise@test.invalid").SetPasswordHash("test").SetAccountType(service.AccountTypeEnterprise).Save(ctx)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	campaign, err := svc.CreateEnterpriseReward(ctx, u.ID, service.EnterpriseRewardPlan{
+		Name: "Enterprise", StartsAt: now.Add(time.Hour), EndsAt: now.Add(3 * time.Hour), Threshold: 1000, Reward: 100, Cap: 1000,
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "UPDATE enterprise_recharge_campaigns SET starts_at=$1 WHERE id=$2", now.Add(-time.Hour), campaign.ID)
+	require.NoError(t, err)
+	var attempts atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("act") != "refund" || r.FormValue("money") != "600.00" {
+			t.Errorf("incorrect refund request: %s", r.URL.Path)
+		}
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":1,"msg":"refund successful"}`))
+	}))
+	t.Cleanup(gateway.Close)
+	cfg, err := json.Marshal(map[string]string{"pid": "1001", "pkey": "local-test", "apiBase": gateway.URL,
+		"notifyUrl": "https://merchant.test/notify", "returnUrl": "https://merchant.test/return"})
+	require.NoError(t, err)
+	instance, err := client.PaymentProviderInstance.Create().SetProviderKey(payment.TypeEasyPay).SetName("enterprise-test").
+		SetConfig(string(cfg)).SetSupportedTypes(payment.TypeWxpay).SetRefundEnabled(true).SetAllowUserRefund(true).Save(ctx)
+	require.NoError(t, err)
+	charge := func(code string, amount float64) int64 {
+		t.Helper()
+		id := strconv.FormatInt(instance.ID, 10)
+		o, err := client.PaymentOrder.Create().SetUserID(u.ID).SetUserName("Test").SetUserEmail(u.Email).
+			SetOrderType(payment.OrderTypeBalance).SetAmount(amount).SetPayAmount(amount).SetRechargeCode(code).
+			SetPaymentType(payment.TypeWxpay).SetOutTradeNo("sub2_" + code).SetPaymentTradeNo("trade_" + code).
+			SetProviderInstanceID(id).SetProviderKey(payment.TypeEasyPay).SetProviderSnapshot(map[string]any{
+			"provider_instance_id": id, "provider_key": payment.TypeEasyPay, "merchant_id": "1001", "account_type": service.AccountTypeEnterprise, "schema_version": 1,
+		}).SetStatus(service.OrderStatusPaid).SetPaidAt(now).SetExpiresAt(now.Add(time.Hour)).
+			SetClientIP("127.0.0.1").SetSrcHost("example.test").Save(ctx)
+		require.NoError(t, err)
+		require.NoError(t, svc.ExecuteBalanceFulfillment(ctx, o.ID))
+		require.NoError(t, svc.ExecuteBalanceFulfillment(ctx, o.ID))
+		return o.ID
+	}
+	charge("first", 400)
+	id := charge("second", 600)
+	check := func(balance, earned float64) {
+		t.Helper()
+		user, err := client.User.Get(ctx, u.ID)
+		require.NoError(t, err)
+		require.Equal(t, balance, user.Balance)
+		require.Equal(t, 1000.0, user.TotalRecharged)
+		progress, err := svc.CurrentEnterpriseReward(ctx, u.ID)
+		require.NoError(t, err)
+		require.Equal(t, earned, progress.Earned)
+	}
+	check(1100, 100)
+	require.NoError(t, svc.RequestRefund(ctx, id, u.ID, "customer request"))
+	_, warning, err := svc.PrepareRefund(ctx, id, 600, "refund", false, true)
+	require.NoError(t, err)
+	require.True(t, warning.RequireForce)
+	require.Zero(t, attempts.Load())
+	plan, early, err := svc.PrepareRefund(ctx, id, 600, "refund", true, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	result, err := svc.ExecuteRefund(ctx, plan)
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Equal(t, 600.0, result.BalanceDeducted)
+	require.Equal(t, 100.0, result.RewardReversed)
+	require.Equal(t, int32(1), attempts.Load())
+	check(400, 0)
+}
+
 func TestMonthCardPaymentFullMigrationsFulfillmentRefundAndRecovery(t *testing.T) {
 	db, client := paymentFlowDB(t)
 	ctx := context.Background()

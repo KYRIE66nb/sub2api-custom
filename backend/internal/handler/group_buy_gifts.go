@@ -35,6 +35,71 @@ func (h *GroupBuyHandler) PreviewGift(c *gin.Context) {
 	groupBuyResponse(c, result, err)
 }
 
+func (h *GroupBuyHandler) PreviewGiftSchedule(c *gin.Context) {
+	if _, ok := requireAuth(c); !ok {
+		return
+	}
+	var req monthcard.GiftScheduleConfig
+	if !giftJSON(c, &req) {
+		return
+	}
+	result, err := h.store.PreviewGiftSchedule(c.Request.Context(), req)
+	groupBuyResponse(c, result, err)
+}
+
+func (h *GroupBuyHandler) CreateGiftSchedule(c *gin.Context) {
+	actor, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	var req monthcard.GiftScheduleRequest
+	if !giftJSON(c, &req) {
+		return
+	}
+	middleware.SetAuditAction(c, "admin.month_card.gift_schedule")
+	result, err := h.store.CreateGiftSchedule(c.Request.Context(), actor.UserID, req)
+	if errors.Is(err, monthcard.ErrGiftPreviewChanged) {
+		response.Error(c, http.StatusConflict, err.Error())
+		return
+	}
+	if err == nil {
+		middleware.SetAuditExtra(c, map[string]any{"schedule_id": result.ID, "group_id": result.GroupID, "preview_count": result.PreviewCount,
+			"cutoff_at": result.CutoffAt, "send_at": result.SendAt, "quota_usd": result.QuotaUSD.String()})
+	}
+	groupBuyResponse(c, result, err)
+}
+
+func (h *GroupBuyHandler) CancelGiftSchedule(c *gin.Context) {
+	actor, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	id, ok := giftPathID(c, "schedule_id")
+	if !ok {
+		return
+	}
+	middleware.SetAuditAction(c, "admin.month_card.gift_cancel")
+	middleware.SetAuditExtra(c, map[string]any{"schedule_id": id})
+	groupBuyResponse(c, gin.H{"id": id}, h.store.CancelGiftSchedule(c.Request.Context(), actor.UserID, id))
+}
+
+func (h *GroupBuyHandler) GiftSchedules(c *gin.Context) {
+	if _, ok := requireAuth(c); !ok {
+		return
+	}
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil {
+		response.BadRequest(c, "分页参数无效")
+		return
+	}
+	items, total, err := h.store.ListGiftSchedules(c.Request.Context(), page)
+	if err != nil {
+		groupBuyResponse(c, nil, err)
+		return
+	}
+	response.Paginated(c, items, total, page, 20)
+}
+
 func (h *GroupBuyHandler) IssueGift(c *gin.Context) {
 	actor, ok := requireAuth(c)
 	if !ok {

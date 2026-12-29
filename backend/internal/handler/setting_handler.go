@@ -77,6 +77,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HolidayTheme:                        settings.HolidayTheme,
+		HolidayThemeSchedule:                settings.HolidayThemeSchedule,
 		HideCcsImportButton:                 settings.HideCcsImportButton,
 		CcsCodexDefaultModel:                settings.CcsCodexDefaultModel,
 		CcsGrokDefaultModel:                 settings.CcsGrokDefaultModel,

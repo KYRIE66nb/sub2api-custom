@@ -29,7 +29,8 @@ func TestGiftHandlersRejectInvalidRequestsBeforeStore(t *testing.T) {
 			require.Equal(t, 400, w.Code)
 		}
 	}
-	for _, handle := range []gin.HandlerFunc{h.PreviewGift, h.IssueGift, h.GiftBatches, h.GiftCards, h.GiftAllocations} {
+	for _, handle := range []gin.HandlerFunc{h.PreviewGift, h.IssueGift, h.GiftBatches, h.GiftCards, h.GiftAllocations,
+		h.PreviewGiftSchedule, h.CreateGiftSchedule, h.CancelGiftSchedule, h.GiftSchedules} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest("GET", "/", nil)

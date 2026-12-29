@@ -205,7 +205,11 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	}
 
 	rendered := s.injectSettings(settingsJSON)
-	s.cache.Set(rendered, settingsJSON)
+	var expiresAt time.Time
+	if timed, ok := settings.(interface{ CacheValidUntil() time.Time }); ok {
+		expiresAt = timed.CacheValidUntil()
+	}
+	s.cache.setUntil(rendered, settingsJSON, expiresAt)
 
 	// Replace nonce placeholder with actual nonce before serving
 	content := replaceNoncePlaceholder(rendered, nonce)

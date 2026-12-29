@@ -157,6 +157,7 @@ type RefundResult struct {
 	Warning         string  `json:"warning,omitempty"`
 	RequireForce    bool    `json:"require_force,omitempty"`
 	BalanceDeducted float64 `json:"balance_deducted,omitempty"`
+	RewardReversed  float64 `json:"reward_reversed,omitempty"`
 	SubDaysDeducted int     `json:"subscription_days_deducted,omitempty"`
 }
 

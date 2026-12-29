@@ -174,6 +174,8 @@ type UpdateSettingsRequest struct {
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
 
+	HolidayThemeSchedule *service.HolidayThemeSchedule `json:"holiday_theme_schedule"`
+
 	// 默认配置
 	DefaultConcurrency                        int                               `json:"default_concurrency"`
 	DefaultBalance                            float64                           `json:"default_balance"`
@@ -1585,6 +1587,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if req.HolidayTheme != nil {
 		holidayTheme = service.NormalizeHolidayTheme(*req.HolidayTheme)
 	}
+	// Explicit null cancels a schedule. Older clients omit the field.
+	if _, sent := sentFields[service.SettingKeyHolidayThemeSchedule]; !sent {
+		omitted[service.SettingKeyHolidayThemeSchedule] = struct{}{}
+		req.HolidayThemeSchedule = previousSettings.HolidayThemeSchedule
+	}
 
 	settings := &service.SystemSettings{
 		// 系统全局 platform quota 默认值（整体替换语义）
@@ -1714,6 +1721,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
 		HolidayTheme:                           holidayTheme,
+		HolidayThemeSchedule:                   req.HolidayThemeSchedule,
 		HideCcsImportButton:                    req.HideCcsImportButton,
 		CcsCodexDefaultModel:                   req.CcsCodexDefaultModel,
 		CcsGrokDefaultModel:                    req.CcsGrokDefaultModel,
@@ -2438,6 +2446,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
 		HolidayTheme:                                           updatedSettings.HolidayTheme,
+		HolidayThemeSchedule:                                   updatedSettings.HolidayThemeSchedule,
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
 		CcsCodexDefaultModel:                                   updatedSettings.CcsCodexDefaultModel,
 		CcsGrokDefaultModel:                                    updatedSettings.CcsGrokDefaultModel,

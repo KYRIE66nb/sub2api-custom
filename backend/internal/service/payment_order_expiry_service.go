@@ -58,6 +58,29 @@ func (s *PaymentOrderExpiryService) Start() {
 	if s == nil || s.paymentSvc == nil || s.interval <= 0 {
 		return
 	}
+	// Gift deadlines must not wait for provider reconciliation. Each schedule
+	// takes its own PostgreSQL row lock, independent of the payment leader.
+	if store := s.paymentSvc.MonthCardStore(); store != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
+			for {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				err := store.RunDueGiftSchedules(ctx)
+				cancel()
+				if err != nil {
+					slog.Warn("[MonthCard] scheduled gift processing failed", "error", err)
+				}
+				select {
+				case <-s.stopCh:
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()

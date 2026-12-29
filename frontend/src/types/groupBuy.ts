@@ -95,6 +95,26 @@ export interface GiftCardIssue extends GiftCardConfig {
   request_id: string
   preview_token: string
 }
+export interface GiftScheduleConfig extends GiftCardConfig {
+  cutoff_at: string
+  send_at: string
+}
+export interface GiftSchedule extends GiftScheduleConfig {
+  id: number
+  group_name: string
+  actor_user_id: number
+  status: 'scheduled' | 'locked' | 'issued' | 'cancelled' | 'retrying'
+  created_at: string
+  preview_count: number
+  locked_at?: string
+  locked_count: number
+  issued_at?: string
+  issued_count: number
+  batch_id?: number
+  cancelled_at?: string
+  cancelled_by?: number
+  retry_at?: string
+}
 export interface GiftCardBatch extends GiftCardConfig {
   id: number
   group_name: string

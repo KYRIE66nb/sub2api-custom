@@ -478,6 +478,14 @@ func (e *EasyPay) ConfirmNotification(ctx context.Context, n *payment.PaymentNot
 		}
 		n.TradeNo = result.tradeNo
 	}
+	// A delayed callback may omit endtime. Only fill it after the order,
+	// payment, amount and trade number have all passed confirmation.
+	if paidAt := strings.TrimSpace(result.paidAt); paidAt != "" && strings.TrimSpace(n.Metadata["paid_at"]) == "" {
+		if n.Metadata == nil {
+			n.Metadata = make(map[string]string)
+		}
+		n.Metadata["paid_at"] = paidAt
+	}
 	return nil
 }
 

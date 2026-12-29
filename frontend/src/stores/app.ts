@@ -4,7 +4,7 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, onScopeDispose, watch } from 'vue'
 import type { Toast, ToastType, PublicSettings } from '@/types'
 import { i18n } from '@/i18n'
 import {
@@ -40,6 +40,7 @@ export const useAppStore = defineStore('app', () => {
   const apiBaseUrl = ref<string>('')
   const docUrl = ref<string>('')
   const holidayTheme = ref<HolidayTheme>('default')
+  const timedHolidayTheme = ref<HolidayTheme | null>(null)
   const holidayThemePreview = ref<HolidayTheme | null>(null)
   const holidayEffectsMuted = ref<boolean>(readHolidayEffectsMuted())
   const cachedPublicSettings = ref<PublicSettings | null>(null)
@@ -65,7 +66,7 @@ export const useAppStore = defineStore('app', () => {
   const hasActiveToasts = computed(() => toasts.value.length > 0)
   const backendModeEnabled = computed(() => cachedPublicSettings.value?.backend_mode_enabled ?? false)
   const effectiveHolidayTheme = computed<HolidayTheme>(
-    () => holidayThemePreview.value ?? holidayTheme.value
+    () => holidayThemePreview.value ?? timedHolidayTheme.value ?? holidayTheme.value
   )
   const holidayEffectsActive = computed<boolean>(
     () => effectiveHolidayTheme.value !== 'default' && !holidayEffectsMuted.value
@@ -73,6 +74,34 @@ export const useAppStore = defineStore('app', () => {
 
   function syncHolidayThemeDocument(): void {
     applyHolidayThemeToDocument(effectiveHolidayTheme.value, holidayEffectsMuted.value)
+  }
+
+  let boundaryTimer: ReturnType<typeof setTimeout> | undefined
+  function clearThemeTimer() {
+    clearTimeout(boundaryTimer)
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', updateTimedTheme)
+  }
+  onScopeDispose(clearThemeTimer)
+
+  // Re-evaluate even server-injected settings. The tab may have slept during
+  // either boundary, or loaded a previously cached copy of the page.
+  function updateTimedTheme() {
+    clearThemeTimer()
+    timedHolidayTheme.value = null
+    const plan = cachedPublicSettings.value?.holiday_theme_schedule
+    if (plan) {
+      const now = Date.now()
+      const start = Date.parse(plan.starts_at)
+      const end = Date.parse(plan.ends_at)
+      if (start < end && now < end) {
+        const active = now >= start
+        timedHolidayTheme.value = active ? normalizeHolidayTheme(plan.theme) : null
+        const delay = (active ? end : start) - now
+        boundaryTimer = setTimeout(updateTimedTheme, Math.min(delay, 2_147_483_647))
+        document.addEventListener('visibilitychange', updateTimedTheme)
+      }
+    }
+    syncHolidayThemeDocument()
   }
 
   function setHolidayThemePreview(theme: HolidayTheme | null): void {
@@ -347,9 +376,9 @@ export const useAppStore = defineStore('app', () => {
     contactInfo.value = config.contact_info || ''
     apiBaseUrl.value = config.api_base_url || ''
     docUrl.value = config.doc_url || ''
-    holidayTheme.value = normalizeHolidayTheme(config.holiday_theme)
+    holidayTheme.value = normalizeHolidayTheme(config.holiday_theme_schedule?.base_theme ?? config.holiday_theme)
     publicSettingsLoaded.value = true
-    syncHolidayThemeDocument()
+    updateTimedTheme()
   }
 
   /**
@@ -481,6 +510,7 @@ export const useAppStore = defineStore('app', () => {
   function clearPublicSettingsCache(): void {
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
+    updateTimedTheme()
   }
 
   /**
@@ -508,6 +538,7 @@ export const useAppStore = defineStore('app', () => {
 
     // Public settings state
     publicSettingsLoaded,
+    publicSettingsLoading,
     siteName,
     siteLogo,
     siteVersion,

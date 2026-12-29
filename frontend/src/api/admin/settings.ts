@@ -10,6 +10,7 @@ import type {
   AccountPlatform,
   CustomEndpoint,
   CustomMenuItem,
+  HolidayThemeSchedule,
   SidebarGroupsConfig,
   LoginAgreementDocument,
   NotifyEmailEntry,
@@ -518,6 +519,7 @@ export interface SystemSettings {
   home_content: string;
   compact_home_enabled: boolean;
   holiday_theme?: 'default' | 'christmas' | 'new_year';
+  holiday_theme_schedule?: HolidayThemeSchedule | null;
   hide_ccs_import_button: boolean;
   table_default_page_size: number;
   table_page_size_options: number[];
@@ -890,6 +892,7 @@ export interface UpdateSettingsRequest {
   home_content?: string;
   compact_home_enabled?: boolean;
   holiday_theme?: 'default' | 'christmas' | 'new_year';
+  holiday_theme_schedule?: HolidayThemeSchedule | null;
   hide_ccs_import_button?: boolean;
   table_default_page_size?: number;
   table_page_size_options?: number[];

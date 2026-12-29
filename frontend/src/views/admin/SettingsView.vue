@@ -6862,6 +6862,37 @@
                     {{ t("admin.settings.site.holidayThemeResetPreview") }}
                   </button>
                 </div>
+
+                <div class="mt-4 flex items-center justify-between gap-3">
+                  <label for="holiday-schedule-enabled" class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ t("admin.settings.site.holidaySchedule") }}
+                    <span v-if="holidayScheduleStatus" class="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">
+                      {{ t(`admin.settings.site.${holidayScheduleStatus}`) }}
+                    </span>
+                  </label>
+                  <Toggle id="holiday-schedule-enabled" v-model="holidaySchedule.enabled"
+                    data-testid="holiday-schedule-enabled" :aria-label="t('admin.settings.site.holidaySchedule')" />
+                </div>
+                <div v-if="holidaySchedule.enabled" class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  <label class="min-w-0 text-sm md:col-span-2 xl:col-span-1">
+                    {{ t("admin.settings.site.holidayScheduleTheme") }}
+                    <Select v-model="holidaySchedule.theme" class="mt-1" data-testid="holiday-schedule-theme"
+                      :options="scheduledThemeOptions" />
+                  </label>
+                  <label class="min-w-0 text-sm">
+                    {{ t("admin.settings.site.holidayScheduleStart") }}
+                    <input v-model="holidaySchedule.startsAt" type="datetime-local" step="1" required
+                      class="input mt-1 w-full min-w-0" data-testid="holiday-schedule-start" />
+                  </label>
+                  <label class="min-w-0 text-sm">
+                    {{ t("admin.settings.site.holidayScheduleEnd") }}
+                    <input v-model="holidaySchedule.endsAt" type="datetime-local" step="1" required
+                      class="input mt-1 w-full min-w-0" data-testid="holiday-schedule-end" />
+                  </label>
+                  <p class="text-xs text-gray-500 dark:text-gray-400 md:col-span-2 xl:col-span-3">
+                    {{ t("admin.settings.site.holidayScheduleRestore", { theme: baseHolidayThemeLabel }) }}
+                  </p>
+                </div>
               </div>
 
               <!-- Hide CCS Import Button -->
@@ -8654,11 +8685,11 @@
                       class="w-40"
                     />
                   </div>
-                  <div>
+                  <div class="min-w-0">
                     <label class="input-label">{{
                       t("admin.settings.payment.cancelRateLimit")
                     }}</label>
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         :class="[
@@ -8887,6 +8918,11 @@
               </template>
             </div>
           </div>
+
+          <EnterpriseRewardCampaigns
+            v-if="activeTab === 'payment'"
+            :step-up="settingsStepUp"
+          />
 
           <!-- 充值优惠阶梯（独立卡片，与服务商管理同级） -->
           <RechargeBonusTierEditor
@@ -9503,6 +9539,7 @@ import PushNotificationSettings from "@/views/admin/settings/PushNotificationSet
 import ActivityLeaderboardSettings from "@/views/admin/settings/ActivityLeaderboardSettings.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
+import EnterpriseRewardCampaigns from "@/components/admin/settings/EnterpriseRewardCampaigns.vue";
 import {
   normalizeRechargeBonusMode,
   normalizeRechargeBonusTiers,
@@ -9545,6 +9582,9 @@ import {
   normalizeTopQuickMenuItems,
 } from "@/utils/topQuickMenu";
 import { normalizeHolidayTheme, type HolidayTheme } from "@/utils/holidayTheme";
+import { useTimestamp } from "@vueuse/core";
+import type { HolidayThemeSchedule } from "@/types";
+import { beijingDateTimeLocalToRfc3339, parseBeijingDateTimeLocal, toBeijingDateTimeLocal } from "@/utils/beijingDateTime";
 
 const { t, locale } = useI18n();
 const appStore = useAppStore();
@@ -11791,6 +11831,7 @@ async function loadSettings() {
     );
     form.backend_mode_enabled = settings.backend_mode_enabled;
     form.holiday_theme = normalizeHolidayTheme(settings.holiday_theme);
+    loadHolidaySchedule(settings.holiday_theme_schedule);
     appStore.clearHolidayThemePreview?.();
     form.default_subscriptions = normalizeDefaultSubscriptionSettings(
       settings.default_subscriptions,
@@ -12021,6 +12062,40 @@ const holidayThemeOptions: ReadonlyArray<{
   },
 ];
 
+const scheduledThemeOptions = computed(() => holidayThemeOptions
+  .filter(option => option.value !== "default")
+  .map(option => ({
+    value: option.value,
+    label: t(`admin.settings.site.holidayThemeOptions.${option.labelKey}`),
+  })));
+const baseHolidayThemeLabel = computed(() => {
+  const base = holidayThemeOptions.find(option => option.value === form.holiday_theme);
+  return t(`admin.settings.site.holidayThemeOptions.${base?.labelKey ?? "default"}`);
+});
+const holidaySchedule = reactive({
+  enabled: false,
+  theme: "new_year" as HolidayThemeSchedule["theme"],
+  startsAt: "",
+  endsAt: "",
+});
+const scheduleNow = useTimestamp({ interval: 1000 });
+const holidayScheduleStatus = computed(() => {
+  if (!holidaySchedule.enabled) return "";
+  const start = parseBeijingDateTimeLocal(holidaySchedule.startsAt);
+  const end = parseBeijingDateTimeLocal(holidaySchedule.endsAt);
+  if (start === null || end === null || start >= end) return "";
+  if (scheduleNow.value < start) return "holidaySchedulePending";
+  return scheduleNow.value < end ? "holidayScheduleActive" : "holidayScheduleEnded";
+});
+let savedHolidaySchedule: HolidayThemeSchedule | null = null;
+function loadHolidaySchedule(schedule?: HolidayThemeSchedule | null) {
+  savedHolidaySchedule = schedule ?? null;
+  holidaySchedule.enabled = !!schedule;
+  holidaySchedule.theme = schedule?.theme ?? "new_year";
+  holidaySchedule.startsAt = toBeijingDateTimeLocal(schedule?.starts_at);
+  holidaySchedule.endsAt = toBeijingDateTimeLocal(schedule?.ends_at);
+}
+
 const isHolidayThemePreviewing = computed(
   () =>
     appStore.holidayThemePreview != null &&
@@ -12212,6 +12287,16 @@ async function saveSettings() {
       return;
     }
 
+    let themeSchedule: HolidayThemeSchedule | null = null;
+    if (holidaySchedule.enabled) {
+      const start = beijingDateTimeLocalToRfc3339(holidaySchedule.startsAt);
+      const end = beijingDateTimeLocalToRfc3339(holidaySchedule.endsAt);
+      if (!start || !end || Date.parse(start) >= Date.parse(end)) {
+        appStore.showError(t("admin.settings.site.holidayScheduleInvalid"));
+        return;
+      }
+      themeSchedule = { theme: holidaySchedule.theme, starts_at: start, ends_at: end };
+    }
     const payload: UpdateSettingsRequest = {
       registration_enabled: form.registration_enabled,
       email_verify_enabled: form.email_verify_enabled,
@@ -12554,6 +12639,16 @@ async function saveSettings() {
       allow_user_view_error_requests: form.allow_user_view_error_requests,
     };
 
+    // Other settings tabs can submit this form without seeing a later schedule change.
+    if (
+      themeSchedule?.theme !== savedHolidaySchedule?.theme ||
+      (themeSchedule && savedHolidaySchedule && (
+        Date.parse(themeSchedule.starts_at) !== Date.parse(savedHolidaySchedule.starts_at) ||
+        Date.parse(themeSchedule.ends_at) !== Date.parse(savedHolidaySchedule.ends_at)
+      ))
+    ) {
+      payload.holiday_theme_schedule = themeSchedule;
+    }
     // Do not overwrite another administrator's activity switch from a stale form.
     if (form.activity_campaigns_enabled !== loadedActivityCampaignsEnabled.value) {
       payload.activity_campaigns_enabled = form.activity_campaigns_enabled;
@@ -12690,6 +12785,7 @@ async function saveSettings() {
     const wsOk = await saveWebSearchConfig();
     // Refresh cached settings so sidebar/header update immediately
     form.holiday_theme = normalizeHolidayTheme(updated.holiday_theme);
+    loadHolidaySchedule(updated.holiday_theme_schedule);
     appStore.clearHolidayThemePreview?.();
     await appStore.fetchPublicSettings(true);
     await adminSettingsStore.fetch(true);

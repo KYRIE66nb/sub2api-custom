@@ -192,7 +192,9 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	previousStatus := o.Status
 	now := time.Now()
 	paidAt := now
-	if o.OrderType == payment.OrderTypeMonthCard && len(confirmedAt) > 0 && !confirmedAt[0].IsZero() {
+	// A delayed notification must not move a verified payment across the campaign boundary.
+	usePaidTime := o.OrderType == payment.OrderTypeMonthCard || (o.OrderType == payment.OrderTypeBalance && paymentOrderAccountType(o) == AccountTypeEnterprise)
+	if usePaidTime && len(confirmedAt) > 0 && !confirmedAt[0].IsZero() {
 		paidAt = confirmedAt[0]
 	}
 	if o.PaidAt != nil {
@@ -490,8 +492,22 @@ func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrde
 	if lease == nil {
 		return errors.New("missing payment fulfillment lease")
 	}
+	client := s.entClient
+	var rewardTx *dbent.Tx
+	if isEnterpriseTopUp(o) {
+		var err error
+		rewardTx, err = client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rewardTx.Rollback() }()
+		client = rewardTx.Client()
+		if _, err = lockAccountType(ctx, client, o.UserID); err != nil {
+			return err
+		}
+	}
 	now := time.Now()
-	updated, err := s.entClient.PaymentOrder.Update().Where(
+	updated, err := client.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
 		paymentorder.StatusEQ(OrderStatusRecharging),
 		paymentorder.UpdatedAtEQ(lease.version),
@@ -500,11 +516,23 @@ func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrde
 		return fmt.Errorf("mark completed: %w", err)
 	}
 	if updated == 0 {
-		current, getErr := s.entClient.PaymentOrder.Get(ctx, o.ID)
+		current, getErr := client.PaymentOrder.Get(ctx, o.ID)
 		if getErr == nil && current.Status == OrderStatusCompleted {
 			return nil
 		}
 		return infraerrors.Conflict("CONFLICT", "fulfillment lease was lost before completion")
+	}
+	if rewardTx != nil {
+		delta, err := reconcileEnterpriseReward(ctx, client, o, false)
+		if err != nil {
+			return fmt.Errorf("apply enterprise recharge reward: %w", err)
+		}
+		if err = rewardTx.Commit(); err != nil {
+			return err
+		}
+		if !delta.IsZero() {
+			s.invalidateRefundBalanceCache(ctx, o.UserID)
+		}
 	}
 	if !s.hasAuditLog(ctx, o.ID, auditAction) {
 		s.writeAuditLog(ctx, o.ID, auditAction, "system", map[string]any{

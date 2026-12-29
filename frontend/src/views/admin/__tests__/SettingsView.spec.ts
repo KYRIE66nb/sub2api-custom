@@ -136,6 +136,7 @@ vi.mock("@/api", () => ({
       list: listProxies,
     },
     payment: {
+      getEnterpriseRewards: vi.fn().mockResolvedValue({ data: { items: [] } }),
       getProviders,
       updateProvider,
       createProvider,
@@ -873,6 +874,19 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("opens the enterprise rewards dialog without submitting payment settings", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="enterprise-reward-new"]').exists()).toBe(false);
+    await openPaymentTab(wrapper);
+    const create = wrapper.get('[data-testid="enterprise-reward-new"]');
+    expect(create.attributes("type")).toBe("button");
+    await create.trigger("click");
+    expect(document.querySelector('[data-testid="enterprise-reward-name"]')).not.toBeNull();
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("loads and saves the enterprise recharge multiplier independently", async () => {
     getSettings.mockResolvedValue({ ...baseSettingsResponse, payment_balance_recharge_multiplier: 2, payment_enterprise_balance_recharge_multiplier: 0.75 });
     const wrapper = mountView();
@@ -935,7 +949,47 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({ holiday_theme: "new_year" }),
     );
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("holiday_theme_schedule");
     expect(clearHolidayThemePreview).toHaveBeenCalled();
+  });
+
+  it("saves a Beijing holiday theme schedule independently of the manual theme", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get('[data-testid="holiday-schedule-enabled"]').setValue(true);
+    await wrapper.get('[data-testid="holiday-schedule-start"]').setValue("2027-01-01T00:00");
+    await wrapper.get('[data-testid="holiday-schedule-end"]').setValue("2027-01-01T00:00");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("admin.settings.site.holidayScheduleInvalid");
+    await wrapper.get('[data-testid="holiday-schedule-end"]').setValue("2027-01-04T00:00");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      holiday_theme: "default",
+      holiday_theme_schedule: {
+        theme: "new_year", starts_at: "2027-01-01T00:00:00+08:00", ends_at: "2027-01-04T00:00:00+08:00",
+      },
+    }));
+    wrapper.unmount();
+  });
+
+  it("loads a saved schedule in Beijing time and sends explicit null on disable", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      holiday_theme_schedule: {
+        theme: "christmas", starts_at: "2026-12-23T16:00:00Z", ends_at: "2026-12-26T16:00:00Z",
+      },
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('[data-testid="holiday-schedule-start"]').element.value).toBe("2026-12-24T00:00");
+    await wrapper.get('[data-testid="holiday-schedule-enabled"]').setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ holiday_theme_schedule: null }));
+    wrapper.unmount();
   });
 
   it("loads, saves and clears CCS model defaults independently", async () => {

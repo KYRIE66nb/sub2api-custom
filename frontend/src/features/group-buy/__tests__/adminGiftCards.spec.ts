@@ -3,12 +3,14 @@ import { reactive } from 'vue'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import AdminGiftCards from '../AdminGiftCards.vue'
 import AdminGiftUsageDialog from '../AdminGiftUsageDialog.vue'
+import GiftScheduleHistory from '../GiftScheduleHistory.vue'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { adminGroupBuyAPI } from '@/api/groupBuy'
 import type { AdminGroup } from '@/types'
-import type { GiftCardBatch, GiftCardPreview } from '@/types/groupBuy'
+import type { GiftCardBatch, GiftCardPreview, GiftSchedule } from '@/types/groupBuy'
 
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('@/api/groupBuy', () => ({ adminGroupBuyAPI: { previewGift: vi.fn(), issueGift: vi.fn(), giftBatches: vi.fn() } }))
+vi.mock('@/api/groupBuy', () => ({ adminGroupBuyAPI: { previewGift: vi.fn(), issueGift: vi.fn(), giftBatches: vi.fn(), previewGiftSchedule: vi.fn(), createGiftSchedule: vi.fn(), giftSchedules: vi.fn(), cancelGiftSchedule: vi.fn() } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 const auth = reactive({ user: { id: 30 } })
 const preview: GiftCardPreview = { recipient_count: 3, total_quota_usd: '45', preview_token: 'a'.repeat(64) }
@@ -39,6 +41,61 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); sessionStorage.clear(); vi.restoreAllMocks() })
 
 describe('batch gift issuance', () => {
+  it('cancels a locked schedule only after confirmation and step-up', async () => {
+    const schedule = { ...batch, id: 33, status: 'locked', cutoff_at: batch.created_at, send_at: batch.expires_at, preview_count: 4,
+      locked_at: batch.created_at, locked_count: 4, issued_count: 0 } as const
+    const list = { items: [schedule], page: 1, page_size: 20, total: 1, pages: 1 }
+    vi.mocked(adminGroupBuyAPI.giftSchedules).mockResolvedValueOnce(list)
+      .mockResolvedValue({ ...list, items: [{ ...schedule, status: 'cancelled', cancelled_at: batch.created_at }] })
+    vi.mocked(adminGroupBuyAPI.cancelGiftSchedule).mockRejectedValueOnce({ reason: 'STEP_UP_REQUIRED' }).mockResolvedValue({ id: 33 })
+    const view = shallowMount(GiftScheduleHistory, { global: options.global })
+    try {
+      await flushPromises()
+      await view.get('[data-testid="gift-cancel-33"]').trigger('click')
+      expect(adminGroupBuyAPI.cancelGiftSchedule).not.toHaveBeenCalled()
+      await view.get('[data-testid="gift-cancel-confirm"]').trigger('click')
+      await flushPromises()
+      expect(view.getComponent(TotpStepUpDialog).props('controller').visible.value).toBe(true)
+      view.getComponent(TotpStepUpDialog).props('controller').onVerified()
+      await flushPromises()
+      expect(adminGroupBuyAPI.cancelGiftSchedule).toHaveBeenCalledTimes(2)
+      expect(adminGroupBuyAPI.cancelGiftSchedule).toHaveBeenLastCalledWith(33)
+      expect(view.find('[data-testid="gift-cancel-33"]').exists()).toBe(false)
+    } finally { view.unmount() }
+  })
+
+  it('schedules a projected audience using Beijing cutoff and send times without issuing immediately', async () => {
+    const wrapper = mount()
+    vi.mocked(adminGroupBuyAPI.previewGiftSchedule).mockResolvedValue(preview)
+    vi.mocked(adminGroupBuyAPI.createGiftSchedule).mockResolvedValue({ id: 33 } as GiftSchedule)
+    await wrapper.get('[data-testid="gift-scheduled"]').trigger('click')
+    await wrapper.get('[data-testid="gift-cutoff"]').setValue('2097-01-01T00:00')
+    await wrapper.get('[data-testid="gift-send"]').setValue('2097-01-01T15:00')
+    await prepare(wrapper)
+    expect(adminGroupBuyAPI.previewGiftSchedule).toHaveBeenCalledWith(expect.objectContaining({
+      cutoff_at: '2097-01-01T00:00:00+08:00', send_at: '2097-01-01T15:00:00+08:00'
+    }))
+    await confirm(wrapper)
+    expect(adminGroupBuyAPI.issueGift).not.toHaveBeenCalled()
+    expect(adminGroupBuyAPI.createGiftSchedule).toHaveBeenCalledWith(expect.objectContaining({
+      cutoff_at: '2097-01-01T00:00:00+08:00', send_at: '2097-01-01T15:00:00+08:00',
+      request_id: expect.any(String), preview_token: preview.preview_token
+    }))
+    expect(wrapper.text()).toContain('groupBuy.gifts.scheduleCreated')
+  })
+  it('invalidates the preview on time changes and blocks reversed windows', async () => {
+    const wrapper = mount()
+    vi.mocked(adminGroupBuyAPI.previewGiftSchedule).mockResolvedValue(preview)
+    await wrapper.get('[data-testid="gift-scheduled"]').trigger('click')
+    await wrapper.get('[data-testid="gift-cutoff"]').setValue('2097-01-01T00:00')
+    await wrapper.get('[data-testid="gift-send"]').setValue('2097-01-01T15:00')
+    await prepare(wrapper)
+    await wrapper.get('[data-testid="gift-send"]').setValue('2096-12-31T23:59')
+    expect(wrapper.get('[data-testid="gift-preview"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="gift-open-confirm"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="gift-immediate"]').trigger('click')
+    expect(wrapper.get('[data-testid="gift-open-confirm"]').attributes('disabled')).toBeDefined()
+  })
   it('offers usage inspection directly from each issued gift batch', async () => {
     vi.mocked(adminGroupBuyAPI.giftBatches).mockResolvedValue({ items: [batch], total: 1, page: 1, page_size: 20, pages: 1 })
     const wrapper = mount(); await flushPromises()

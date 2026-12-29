@@ -2,10 +2,14 @@
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AdminGroup } from '@/types'
-import type { GiftCardBatch, GiftCardConfig, GiftCardIssue, GiftCardPreview } from '@/types/groupBuy'
+import type { GiftCardBatch, GiftCardConfig, GiftCardIssue, GiftCardPreview, GiftScheduleConfig } from '@/types/groupBuy'
 import { adminGroupBuyAPI } from '@/api/groupBuy'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { beijingDateTimeLocalToRfc3339, toBeijingDateTimeLocal } from '@/utils/beijingDateTime'
+import { useStepUp, isStepUpCancelled, isStepUpBlocked, stepUpBlockReason } from '@/composables/useStepUp'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import GiftScheduleHistory from './GiftScheduleHistory.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AdminGiftUsageDialog from './AdminGiftUsageDialog.vue'
@@ -14,6 +18,15 @@ import { exactDate, usd } from './model'
 const props = defineProps<{ groups: AdminGroup[] }>()
 const { t } = useI18n()
 const auth = useAuthStore()
+const stepUp = useStepUp()
+const schedules = ref<InstanceType<typeof GiftScheduleHistory> | null>(null)
+const scheduled = ref(false)
+const cutoff = ref(''), send = ref('')
+const times = computed(() => {
+  const cutoff_at = beijingDateTimeLocalToRfc3339(cutoff.value)
+  const send_at = beijingDateTimeLocalToRfc3339(send.value)
+  return cutoff_at && send_at && Date.parse(send_at) >= Date.parse(cutoff_at) ? { cutoff_at, send_at } : null
+})
 const form = reactive<GiftCardConfig>({ name: '狂蹬卡', group_id: 0, source_group_id: 0, include_frozen: true, quota_usd: '', valid_days: 7 })
 const targets = computed(() => props.groups.filter(group => group.subscription_type === 'subscription' && group.status === 'active'))
 const preview = ref<GiftCardPreview | null>(null)
@@ -22,22 +35,26 @@ const error = ref(''), historyError = ref(''), success = ref('')
 const batches = ref<GiftCardBatch[]>([]), page = ref(1), total = ref(0)
 const usageBatch = ref<GiftCardBatch | null>(null)
 const uncertain = ref(false)
-let pending: GiftCardIssue | null = null
+type PendingGift = GiftCardIssue | (GiftCardIssue & GiftScheduleConfig)
+let pending: PendingGift | null = null
 let alive = true, generation = 0, historyGeneration = 0
 const pendingKey = () => `month-card-gift-pending:${identity()}`
 const valid = computed(() => form.name.trim().length > 0 && !!form.group_id && /^\d+(\.\d{1,8})?$/.test(form.quota_usd) && Number(form.quota_usd) > 0 && Number(form.quota_usd) <= 1e9 && Number.isInteger(form.valid_days) && form.valid_days >= 1 && form.valid_days <= 365)
 const busy = computed(() => previewing.value || issuing.value || uncertain.value)
+const canPreview = computed(() => valid.value && (!scheduled.value || !!times.value))
+const canConfirm = computed(() => !!preview.value && (scheduled.value || preview.value.recipient_count > 0))
 const identity = () => auth.user?.id
 const current = (epoch: number, user: number | undefined) => alive && epoch === generation && identity() === user
-watch(form, () => { if (!uncertain.value) { generation++; preview.value = null; pending = null; confirmOpen.value = false; success.value = ''; error.value = '' } }, { flush: 'sync' })
+watch([form, scheduled, cutoff, send], () => { if (!uncertain.value) { generation++; preview.value = null; pending = null; confirmOpen.value = false; success.value = ''; error.value = '' } }, { flush: 'sync' })
 watch(identity, () => {
+  stepUp.onCancel()
   usageBatch.value = null
   generation++; historyGeneration++; preview.value = null; pending = null; batches.value = []; total.value = 0
   confirmOpen.value = false; uncertain.value = false; issuing.value = false; previewing.value = false; loading.value = false
   error.value = ''; historyError.value = ''; success.value = ''
   if (identity() != null) { restorePending(); void loadHistory(1) }
 })
-onBeforeUnmount(() => { alive = false; generation++; historyGeneration++ })
+onBeforeUnmount(() => { alive = false; generation++; historyGeneration++; stepUp.onCancel() })
 
 async function loadHistory(nextPage = page.value) {
   const epoch = ++historyGeneration, user = identity()
@@ -51,11 +68,12 @@ async function loadHistory(nextPage = page.value) {
   } finally { if (alive && epoch === historyGeneration && user === identity()) loading.value = false }
 }
 async function prepare() {
-  if (!valid.value || busy.value) return
-  const epoch = ++generation, user = identity(), config = { ...form }
+  if (!canPreview.value || busy.value) return
+  const epoch = ++generation, user = identity()
+  const config = scheduled.value && times.value ? { ...form, ...times.value } : { ...form }
   previewing.value = true; error.value = ''; success.value = ''
   try {
-    const result = await adminGroupBuyAPI.previewGift(config)
+    const result = 'cutoff_at' in config ? await adminGroupBuyAPI.previewGiftSchedule(config) : await adminGroupBuyAPI.previewGift(config)
     if (!current(epoch, user)) return
     preview.value = result
     pending = { ...config, request_id: crypto.randomUUID(), preview_token: result.preview_token }
@@ -63,7 +81,8 @@ async function prepare() {
   finally { if (current(epoch, user)) previewing.value = false }
 }
 async function issue() {
-  if (issuing.value || !pending || !preview.value?.recipient_count) return
+  if (issuing.value || !pending || !canConfirm.value) return
+  const request = pending
   const epoch = generation, user = identity()
   issuing.value = true; error.value = ''
   // Save before sending so refresh or a lost HTTP response cannot duplicate a batch.
@@ -73,14 +92,29 @@ async function issue() {
     issuing.value = false; error.value = t('groupBuy.gifts.receiptFailed'); return
   }
   try {
-    const result = await adminGroupBuyAPI.issueGift(pending)
+    const result = 'cutoff_at' in request
+      ? await stepUp.run(() => adminGroupBuyAPI.createGiftSchedule(request))
+      : await adminGroupBuyAPI.issueGift(request)
     if (!current(epoch, user)) return
     uncertain.value = false; confirmOpen.value = false; pending = null; preview.value = null
     clearReceipt()
-    success.value = t('groupBuy.gifts.issued', { count: result.recipient_count, id: result.id })
-    void loadHistory(1)
+    if ('recipient_count' in result) {
+      success.value = t('groupBuy.gifts.issued', { count: result.recipient_count, id: result.id })
+      void loadHistory(1)
+    } else {
+      success.value = t('groupBuy.gifts.scheduleCreated', { id: result.id })
+      void schedules.value?.refresh?.(1)
+    }
   } catch (err) {
     if (!current(epoch, user)) return
+    if (isStepUpCancelled(err) || isStepUpBlocked(err)) {
+      if (!uncertain.value) {
+        clearReceipt()
+        confirmOpen.value = false
+      }
+      if (isStepUpBlocked(err)) error.value = t(stepUpBlockReason(err) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? 'stepUp.adminApiKeyForbidden' : 'stepUp.notEnabled')
+      return
+    }
     const apiError = err as { status?: number; response?: { status?: number } }
     const status = apiError?.status ?? apiError?.response?.status
     if (status != null && status >= 400 && status < 500) {
@@ -97,11 +131,16 @@ function closeConfirmation() { if (!issuing.value && !uncertain.value) confirmOp
 function clearReceipt() {
   try { sessionStorage.removeItem(pendingKey()) } catch { /* Retrying this receipt remains idempotent. */ }
 }
-defineExpose({ refresh: loadHistory })
+defineExpose({ refresh: () => { void loadHistory(); void schedules.value?.refresh?.() } })
 function restorePending() {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(pendingKey()) ?? 'null') as { request: GiftCardIssue; preview: GiftCardPreview } | null
-    if (saved?.request?.request_id && saved.request.preview_token && saved.preview?.recipient_count > 0) {
+    const saved = JSON.parse(sessionStorage.getItem(pendingKey()) ?? 'null') as { request: PendingGift; preview: GiftCardPreview } | null
+    if (saved?.request?.request_id && saved.request.preview_token && saved.preview && (saved.preview.recipient_count > 0 || 'cutoff_at' in saved.request)) {
+      if ('cutoff_at' in saved.request) {
+        scheduled.value = true
+        cutoff.value = toBeijingDateTimeLocal(saved.request.cutoff_at)
+        send.value = toBeijingDateTimeLocal(saved.request.send_at)
+      } else scheduled.value = false
       for (const key of Object.keys(form) as (keyof GiftCardConfig)[]) Object.assign(form, { [key]: saved.request[key] })
       pending = saved.request; preview.value = saved.preview; uncertain.value = true; confirmOpen.value = true
     }
@@ -121,9 +160,16 @@ onMounted(() => {
           {{ t('groupBuy.gifts.issueTitle') }}
         </h2>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          {{ t('groupBuy.gifts.issueDesc') }}
+          {{ t(scheduled ? 'groupBuy.gifts.scheduledDesc' : 'groupBuy.gifts.issueDesc') }}
         </p>
       </div>
+    </div>
+
+    <div role="group" :aria-label="t('groupBuy.gifts.issueTitle')" class="inline-flex gap-1 rounded-lg bg-gray-100 p-1 dark:bg-gray-800">
+      <button v-for="mode in ['immediate','scheduled']" :key="mode" type="button"
+        :aria-pressed="scheduled === (mode === 'scheduled')" :data-testid="`gift-${mode}`" :disabled="busy"
+        class="rounded-md px-3 py-1.5 text-sm text-gray-500 aria-pressed:bg-white aria-pressed:text-primary-600 aria-pressed:shadow-sm dark:text-gray-400 dark:aria-pressed:bg-gray-700 dark:aria-pressed:text-primary-300"
+        @click="scheduled = mode === 'scheduled'">{{ t(`groupBuy.gifts.${mode}`) }}</button>
     </div>
 
     <div class="rounded border border-gray-200 bg-gray-50/50 p-3 text-xs leading-5 text-gray-600 dark:border-gray-800 dark:bg-gray-800/30 dark:text-gray-400">
@@ -137,6 +183,15 @@ onMounted(() => {
     </div>
 
     <form class="grid grid-cols-1 gap-4 lg:grid-cols-3" @submit.prevent="prepare">
+      <div v-if="scheduled" class="grid min-w-0 gap-4 sm:grid-cols-2 lg:col-span-3">
+        <label class="block min-w-0 text-xs font-medium">{{ t('groupBuy.gifts.cutoffAt') }}
+          <input v-model="cutoff" type="datetime-local" class="input mt-1 w-full min-w-0" step="1" required :disabled="busy" data-testid="gift-cutoff" />
+        </label>
+        <label class="block min-w-0 text-xs font-medium">{{ t('groupBuy.gifts.sendAt') }}
+          <input v-model="send" type="datetime-local" class="input mt-1 w-full min-w-0" step="1" required :min="cutoff" :disabled="busy" data-testid="gift-send" />
+        </label>
+        <p v-if="cutoff && send && !times" role="alert" class="text-xs text-red-600 sm:col-span-2">{{ t('groupBuy.gifts.invalidSchedule') }}</p>
+      </div>
       <div class="space-y-1.5">
         <label for="gift-name-input" class="block text-xs font-medium text-gray-700 dark:text-gray-300">
           {{ t('groupBuy.gifts.cardName') }}
@@ -218,7 +273,7 @@ onMounted(() => {
           data-testid="gift-source"
         >
           <option :value="0">{{ t('groupBuy.gifts.allActiveMonthCards') }}</option>
-          <option v-for="g in props.groups" :key="g.id" :value="g.id">
+          <option v-for="g in scheduled ? targets : props.groups" :key="g.id" :value="g.id">
             {{ g.name }} (#{{ g.id }})
           </option>
         </select>
@@ -241,7 +296,7 @@ onMounted(() => {
         <button
           type="button"
           class="btn btn-secondary inline-flex items-center gap-1.5"
-          :disabled="!valid || busy"
+          :disabled="!canPreview || busy"
           data-testid="gift-preview"
           @click="prepare"
         >
@@ -252,20 +307,20 @@ onMounted(() => {
         <button
           type="button"
           class="btn btn-primary inline-flex items-center gap-1.5"
-          :disabled="!preview || !preview.recipient_count || busy"
+          :disabled="!canConfirm || busy"
           data-testid="gift-open-confirm"
           @click="confirmOpen = true"
         >
           <Icon name="gift" class="h-4 w-4" />
-          {{ t('groupBuy.gifts.confirmIssueAction') }}
+          {{ t(scheduled ? 'groupBuy.gifts.createSchedule' : 'groupBuy.gifts.confirmIssueAction') }}
         </button>
       </div>
     </form>
 
     <div v-if="preview" class="rounded border border-gray-200 p-4 dark:border-gray-700">
-      <div v-if="preview.recipient_count > 0" class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+      <div v-if="scheduled || preview.recipient_count > 0" class="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <div>
-          <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('groupBuy.gifts.previewRecipients') }}</div>
+          <div class="text-xs text-gray-500 dark:text-gray-400">{{ t(scheduled ? 'groupBuy.gifts.estimate' : 'groupBuy.gifts.previewRecipients') }}</div>
           <div class="mt-1 text-lg font-semibold break-all text-gray-900 dark:text-white">{{ preview.recipient_count }}</div>
         </div>
         <div>
@@ -293,6 +348,9 @@ onMounted(() => {
       {{ success }}
     </div>
   </section>
+
+  <GiftScheduleHistory :key="auth.user?.id" ref="schedules" @issued="loadHistory(1)" />
+  <TotpStepUpDialog :controller="stepUp" />
 
   <section aria-labelledby="gift-history-heading" class="gb-panel space-y-4 p-4 sm:p-5">
     <div class="flex items-center justify-between border-b border-gray-200 pb-3 dark:border-gray-700">
@@ -388,7 +446,7 @@ onMounted(() => {
 
   <BaseDialog
     :show="confirmOpen"
-    :title="t('groupBuy.gifts.dialogTitle')"
+    :title="t(scheduled ? 'groupBuy.gifts.createSchedule' : 'groupBuy.gifts.dialogTitle')"
     width="wide"
     :close-on-escape="!issuing && !uncertain"
     :close-on-click-outside="!issuing && !uncertain"
@@ -397,10 +455,14 @@ onMounted(() => {
   >
     <div class="space-y-4 text-xs">
       <p class="text-gray-600 dark:text-gray-300">
-        {{ t('groupBuy.gifts.dialogDesc') }}
+        {{ t(scheduled ? 'groupBuy.gifts.scheduledDesc' : 'groupBuy.gifts.dialogDesc') }}
       </p>
 
       <dl class="grid grid-cols-2 gap-3 rounded border border-gray-200 p-3 dark:border-gray-700">
+        <template v-if="scheduled && times">
+          <div><dt>{{ t('groupBuy.gifts.cutoffAt') }}</dt><dd class="mt-1 font-medium">{{ exactDate(times.cutoff_at) }}</dd></div>
+          <div><dt>{{ t('groupBuy.gifts.sendAt') }}</dt><dd class="mt-1 font-medium">{{ exactDate(times.send_at) }}</dd></div>
+        </template>
         <div>
           <dt class="text-gray-500 dark:text-gray-400">{{ t('groupBuy.gifts.cardName') }}</dt>
           <dd class="mt-0.5 font-medium text-gray-900 dark:text-white">{{ form.name }}</dd>
@@ -412,7 +474,7 @@ onMounted(() => {
           </dd>
         </div>
         <div>
-          <dt class="text-gray-500 dark:text-gray-400">{{ t('groupBuy.gifts.dialogRecipients') }}</dt>
+          <dt class="text-gray-500 dark:text-gray-400">{{ t(scheduled ? 'groupBuy.gifts.estimate' : 'groupBuy.gifts.dialogRecipients') }}</dt>
           <dd class="mt-0.5 font-medium text-gray-900 dark:text-white">{{ preview?.recipient_count }}</dd>
         </div>
         <div>
@@ -420,7 +482,7 @@ onMounted(() => {
           <dd class="mt-0.5 font-medium text-gray-900 dark:text-white">{{ usd(Number(form.quota_usd)) }}</dd>
         </div>
         <div>
-          <dt class="text-gray-500 dark:text-gray-400">{{ t('groupBuy.gifts.dialogTotalQuota') }}</dt>
+          <dt class="text-gray-500 dark:text-gray-400">{{ t(scheduled ? 'groupBuy.gifts.previewTotalQuota' : 'groupBuy.gifts.dialogTotalQuota') }}</dt>
           <dd class="mt-0.5 font-medium text-gray-900 dark:text-white">{{ preview ? usd(Number(preview.total_quota_usd)) : '-' }}</dd>
         </div>
         <div>
@@ -467,7 +529,7 @@ onMounted(() => {
         @click="issue"
       >
         <Icon name="check" class="h-4 w-4" />
-        {{ issuing ? t('groupBuy.gifts.issuing') : t('groupBuy.gifts.confirmIssue') }}
+        {{ issuing ? t('common.loading') : t(scheduled ? 'groupBuy.gifts.confirmSchedule' : 'groupBuy.gifts.confirmIssue') }}
       </button>
     </template>
   </BaseDialog>

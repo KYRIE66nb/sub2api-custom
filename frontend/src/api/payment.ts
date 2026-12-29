@@ -6,6 +6,7 @@
 import { apiClient } from './client'
 import type {
   PaymentConfig,
+  EnterpriseRewardProgress,
   SubscriptionPlan,
   MethodLimitsResponse,
   CheckoutInfoResponse,
@@ -37,6 +38,10 @@ export const paymentAPI = {
   /** Get all checkout page data in a single call */
   getCheckoutInfo() {
     return apiClient.get<CheckoutInfoResponse>('/payment/checkout-info')
+  },
+
+  getCurrentEnterpriseReward() {
+    return apiClient.get<{ campaign: EnterpriseRewardProgress | null }>('/payment/enterprise-rewards/current')
   },
 
   /** Get payment method limits and fee rates */

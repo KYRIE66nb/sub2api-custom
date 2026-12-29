@@ -203,6 +203,15 @@ func (s *Store) IssueGift(ctx context.Context, actorID int64, req GiftIssue) (*G
 	if len(ids) == 0 || giftFingerprint(req.GiftConfig, ids) != req.PreviewToken || giftFingerprint(req.GiftConfig, locked) != req.PreviewToken {
 		return nil, ErrGiftPreviewChanged
 	}
+	b, err := issueGiftBatch(ctx, tx, actorID, req, requestHash, ids, now)
+	if err != nil {
+		return nil, err
+	}
+	return b, tx.Commit()
+}
+
+// The caller holds the user locks and commits both the cards and their receipt.
+func issueGiftBatch(ctx context.Context, tx *sql.Tx, actorID int64, req GiftIssue, requestHash string, ids []int64, now time.Time) (*GiftBatch, error) {
 	name, platform, err := giftGroup(ctx, tx, req.GroupID)
 	if err != nil {
 		return nil, err
@@ -233,14 +242,7 @@ func (s *Store) IssueGift(ctx context.Context, actorID int64, req GiftIssue) (*G
 			return nil, err
 		}
 	}
-	b, err := scanGiftBatch(tx.QueryRowContext(ctx, giftBatchSelect+` WHERE b.id=$1`, batchID))
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	return b, nil
+	return scanGiftBatch(tx.QueryRowContext(ctx, giftBatchSelect+` WHERE b.id=$1`, batchID))
 }
 
 func (s *Store) ListGiftBatches(ctx context.Context, page int) ([]GiftBatch, int64, error) {
